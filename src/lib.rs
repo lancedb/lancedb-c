@@ -20,6 +20,7 @@ pub mod ipc;
 pub mod json;
 pub mod optimize;
 pub mod query;
+pub(crate) mod runtime;
 pub mod table;
 pub mod take;
 pub mod types;

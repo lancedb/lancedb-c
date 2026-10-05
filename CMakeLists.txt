@@ -575,7 +575,8 @@ if(BUILD_TESTS)
 
     if(ARG_VALGRIND AND VALGRIND_EXECUTABLE)
       # Fail on definite and possible leaks; known false positives are in
-      # valgrind.supp.
+      # valgrind.supp. Debug stacks are deeper than Valgrind's default of 12
+      # frames, which would cut off the frames the suppressions match on.
       string(REGEX REPLACE "^lancedb_" "" valgrind_log_name "${name}")
       string(REGEX REPLACE "_tests$" "" valgrind_log_name "${valgrind_log_name}")
       add_test(NAME ${name}
@@ -585,9 +586,7 @@ if(BUILD_TESTS)
           --show-leak-kinds=definite,possible
           --errors-for-leak-kinds=definite,possible
           --track-origins=yes
-          # The default 12 frames cut an unoptimized Rust stack short of the
-          # frames valgrind.supp matches on.
-          --num-callers=40
+          --num-callers=60
           --error-exitcode=1
           --log-file=${CMAKE_BINARY_DIR}/valgrind_${valgrind_log_name}.txt
           --suppressions=${CMAKE_CURRENT_SOURCE_DIR}/valgrind.supp
@@ -651,6 +650,15 @@ if(BUILD_TESTS)
   # lifecycle-sensitive suites.
   lancedb_add_test(lancedb_arrow_stream_tests VALGRIND
     tests/test_arrow_stream.cpp
+  )
+
+  # Callers with a 256 KiB stack; the suite configures the minimum worker stack.
+  lancedb_add_test(lancedb_stack_tests VALGRIND
+    tests/test_stack.cpp
+  )
+  # Runtime configuration API.
+  lancedb_add_test(lancedb_runtime_tests VALGRIND
+    tests/test_runtime.cpp
   )
 
   # Vector index, vector query and full-text suites run without Valgrind:
