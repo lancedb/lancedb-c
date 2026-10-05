@@ -24,11 +24,12 @@ use lancedb_sdk::index::vector::{
 use lancedb_sdk::index::{Index, IndexType};
 use lancedb_sdk::table::{OptimizeAction, OptimizeOptions};
 
-use crate::connection::{get_runtime, LanceDBTable};
+use crate::connection::LanceDBTable;
 use crate::error::{
     handle_error, set_custom_error_message, set_invalid_argument_message,
     set_unknown_error_message, LanceDBError,
 };
+use crate::runtime::run_blocking;
 use crate::types::LanceDBDistanceType;
 
 /// Index type enum for C API
@@ -586,10 +587,11 @@ unsafe fn create_index(
         }
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    // Only the plain timeout crosses to the worker; `options` holds raw pointers
+    let wait_timeout_ms = options.wait_timeout_ms;
+    let tbl = (*table).inner.clone();
 
-    let outcome = runtime.block_on(async {
+    let outcome = run_blocking(async move {
         let mut builder = tbl.create_index(&column_names, index);
         if let Some(name) = name {
             builder = builder.name(name);
@@ -603,8 +605,8 @@ unsafe fn create_index(
         if let Some(exist_ok) = exist_ok {
             builder = builder.exist_ok(exist_ok);
         }
-        if options.wait_timeout_ms > 0 {
-            builder = builder.wait_timeout(Duration::from_millis(options.wait_timeout_ms));
+        if wait_timeout_ms > 0 {
+            builder = builder.wait_timeout(Duration::from_millis(wait_timeout_ms));
         }
         builder.execute().await
     });
@@ -995,10 +997,9 @@ pub unsafe extern "C" fn lancedb_table_optimize_indices(
         Err(e) => return e,
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.optimize(OptimizeAction::Index(optimize_options))) {
+    match run_blocking(async move { tbl.optimize(OptimizeAction::Index(optimize_options)).await }) {
         Ok(_) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }
@@ -1040,7 +1041,6 @@ pub unsafe extern "C" fn lancedb_table_create_vector_index(
     };
 
     let tbl = &(*table).inner;
-    let runtime = get_runtime();
 
     // Use default config if none provided
     let cfg = if config.is_null() {
@@ -1101,9 +1101,12 @@ pub unsafe extern "C" fn lancedb_table_create_vector_index(
         }
     };
 
-    match runtime.block_on(async {
+    let replace = cfg.replace != 0;
+    let tbl = tbl.clone();
+    let column_names: Vec<String> = column_names.iter().map(|s| s.to_string()).collect();
+    match run_blocking(async move {
         let mut index_builder = tbl.create_index(&column_names, index);
-        if cfg.replace == 0 {
+        if !replace {
             index_builder = index_builder.replace(false);
         }
         index_builder.execute().await
@@ -1149,7 +1152,6 @@ pub unsafe extern "C" fn lancedb_table_create_scalar_index(
     };
 
     let tbl = &(*table).inner;
-    let runtime = get_runtime();
 
     // Use default config if none provided
     let cfg = if config.is_null() {
@@ -1172,9 +1174,12 @@ pub unsafe extern "C" fn lancedb_table_create_scalar_index(
         }
     };
 
-    match runtime.block_on(async {
+    let replace = cfg.replace != 0;
+    let tbl = tbl.clone();
+    let column_names: Vec<String> = column_names.iter().map(|s| s.to_string()).collect();
+    match run_blocking(async move {
         let mut index_builder = tbl.create_index(&column_names, index);
-        if cfg.replace == 0 {
+        if !replace {
             index_builder = index_builder.replace(false);
         }
         index_builder.execute().await
@@ -1214,7 +1219,6 @@ pub unsafe extern "C" fn lancedb_table_create_fts_index(
     };
 
     let tbl = &(*table).inner;
-    let runtime = get_runtime();
 
     // Use default config if none provided
     let cfg = if config.is_null() {
@@ -1259,9 +1263,12 @@ pub unsafe extern "C" fn lancedb_table_create_fts_index(
 
     let index = Index::FTS(builder);
 
-    match runtime.block_on(async {
+    let replace = cfg.replace != 0;
+    let tbl = tbl.clone();
+    let column_names: Vec<String> = column_names.iter().map(|s| s.to_string()).collect();
+    match run_blocking(async move {
         let mut index_builder = tbl.create_index(&column_names, index);
-        if cfg.replace == 0 {
+        if !replace {
             index_builder = index_builder.replace(false);
         }
         index_builder.execute().await
@@ -1294,10 +1301,9 @@ pub unsafe extern "C" fn lancedb_table_list_indices(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.list_indices()) {
+    match run_blocking(async move { tbl.list_indices().await }) {
         Ok(indices) => {
             let count = indices.len();
             *count_out = count;
@@ -1372,10 +1378,10 @@ pub unsafe extern "C" fn lancedb_table_prewarm_index(
         return LanceDBError::InvalidArgument;
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.prewarm_index(index_name_str)) {
+    let index_name = index_name_str.to_string();
+    match run_blocking(async move { tbl.prewarm_index(&index_name).await }) {
         Ok(_) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }
@@ -1406,10 +1412,10 @@ pub unsafe extern "C" fn lancedb_table_drop_index(
         return LanceDBError::InvalidArgument;
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
+    let index_name = index_name_str.to_string();
 
-    match runtime.block_on(tbl.drop_index(index_name_str)) {
+    match run_blocking(async move { tbl.drop_index(&index_name).await }) {
         Ok(_) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }
@@ -1440,7 +1446,6 @@ pub unsafe extern "C" fn lancedb_table_optimize(
     };
 
     let tbl = &(*table).inner;
-    let runtime = get_runtime();
 
     let action = match optimize_type {
         LanceDBOptimizeType::All => OptimizeAction::All,
@@ -1461,7 +1466,8 @@ pub unsafe extern "C" fn lancedb_table_optimize(
         }
     };
 
-    match runtime.block_on(tbl.optimize(action)) {
+    let tbl = tbl.clone();
+    match run_blocking(async move { tbl.optimize(action).await }) {
         Ok(_) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }
@@ -1573,10 +1579,9 @@ pub unsafe extern "C" fn lancedb_table_list_indices_info(
     *indices_out = ptr::null();
     *count_out = 0;
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.list_indices()) {
+    match run_blocking(async move { tbl.list_indices().await }) {
         Ok(indices) => {
             if indices.is_empty() {
                 return LanceDBError::Success;
@@ -1656,10 +1661,10 @@ pub unsafe extern "C" fn lancedb_table_index_stats(
         return LanceDBError::InvalidArgument;
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
+    let name = name_str.to_string();
 
-    let stats = match runtime.block_on(tbl.index_stats(name_str)) {
+    let stats = match run_blocking(async move { tbl.index_stats(&name).await }) {
         Ok(Some(stats)) => stats,
         Ok(None) => {
             set_custom_error_message(error_message, &format!("Index not found: {name_str}"));
@@ -1743,10 +1748,10 @@ pub unsafe extern "C" fn lancedb_table_index_statistics(
         return LanceDBError::InvalidArgument;
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    let stats = match runtime.block_on(tbl.index_stats(name_str)) {
+    let name = name_str.to_string();
+    let stats = match run_blocking(async move { tbl.index_stats(&name).await }) {
         Ok(Some(stats)) => stats,
         // The SDK reports a missing index as no value, which is not a failure
         Ok(None) => return LanceDBError::Success,
@@ -1837,7 +1842,7 @@ pub unsafe extern "C" fn lancedb_table_wait_for_index(
         }
 
         match CStr::from_ptr(name_ptr).to_str() {
-            Ok(name) => names.push(name),
+            Ok(name) => names.push(name.to_string()),
             Err(_) => {
                 set_invalid_argument_message(error_message);
                 return LanceDBError::InvalidArgument;
@@ -1845,10 +1850,13 @@ pub unsafe extern "C" fn lancedb_table_wait_for_index(
         }
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.wait_for_index(&names, Duration::from_millis(timeout_ms))) {
+    match run_blocking(async move {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        tbl.wait_for_index(&names, Duration::from_millis(timeout_ms))
+            .await
+    }) {
         Ok(()) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }

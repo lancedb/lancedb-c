@@ -522,9 +522,9 @@ typedef enum {
  *        the call only
  * @param user_data - the progress_user_data of the options
  *
- * The callback is called while the index is being built, on the thread that called
- * lancedb_table_optimize_indices() or on worker threads of the library, possibly from
- * several threads at the same time. It must be thread-safe, return quickly, and must not
+ * The callback is called while the index is being built, on the library's own threads and
+ * not on the thread that called lancedb_table_optimize_indices(), possibly from several
+ * threads at the same time. It must be thread-safe, return quickly, and must not
  * call any LanceDB function. Do not hold a lock that the callback takes while calling
  * lancedb_table_optimize_indices().
  */
@@ -2403,6 +2403,83 @@ void lancedb_session_free(LanceDBSession* session);
 /** @} */
 
 /**
+ * @defgroup api_runtime Runtime and threading
+ * @brief Configure the runtime that executes database work.
+ *
+ * Every database-executing function in this API is synchronous from the
+ * caller's point of view, but the work itself runs on the library's own
+ * tokio worker threads: the calling thread only blocks until the operation
+ * completes. The caller's stack is therefore never used for query planning
+ * or execution, so the API is safe to call from threads, coroutines or
+ * fibers with small fixed-size stacks. By default the runtime has Tokio's
+ * default worker count (TOKIO_WORKER_THREADS if set, otherwise the number of
+ * CPUs), an 8 MiB worker stack and up to 512 additional blocking-pool threads.
+ *
+ * Do not call this API from within a tokio async context (e.g. from a task
+ * running on the library's own runtime). A rejected call to a function that
+ * returns LanceDBError is reported as LANCEDB_RUNTIME. Functions without an
+ * error channel return their failure value instead: lancedb_table_version()
+ * and lancedb_table_count_rows() return 0, lancedb_query_execute() and
+ * lancedb_vector_query_execute() return NULL.
+ *
+ * Record batch readers handed to the library may be consumed and released
+ * on those worker threads, i.e. on a different thread than the one that
+ * produced them, including when a call fails after ownership transfer.
+ * Producers must therefore tolerate release callbacks from another thread —
+ * the Arrow C data interface does not require this by itself. Input
+ * ArrowSchema pointers are read, not consumed, and remain caller-owned.
+ *
+ * The worker count, stack size and blocking-thread limit are set with
+ * lancedb_runtime_configure(), before the first database call. Nonzero
+ * stack sizes below LANCEDB_MIN_WORKER_STACK_SIZE are rejected. The
+ * minimum is an acceptance threshold, not a guarantee that every query fits:
+ * insufficient stack space can cause a fatal stack overflow. Validate lower
+ * stack settings with the intended workloads and build configuration.
+ *
+ * These controls apply to the wrapper's Tokio runtime, not Lance's separate
+ * CPU pool. The blocking-thread limit excludes the configured worker count
+ * and does not bound queued work, in-flight requests, or process-wide CPU use.
+ */
+/** @{ */
+
+/**
+ * Configuration for the C wrapper's process-wide Tokio runtime.
+ * These settings do not configure Lance's separate CPU pool or impose a
+ * process-wide limit on background indexing or compaction CPU usage.
+ */
+typedef struct {
+    size_t worker_threads;        // Tokio worker threads (0 = Tokio's default)
+    size_t worker_stack_size;     // worker and blocking-pool stack bytes (0 = 8 MiB)
+    size_t max_blocking_threads;  // additional blocking-pool threads (0 = 512)
+} LanceDBRuntimeOptions;
+
+/** Smallest accepted worker stack size (bytes); not a guarantee that every query fits. */
+#define LANCEDB_MIN_WORKER_STACK_SIZE (2 * 1024 * 1024)
+
+/**
+ * Configure the runtime the library creates on first use.
+ *
+ * Must be called once, before the first database call. Repeated or late
+ * configuration fails with LANCEDB_RUNTIME. NULL options or structurally
+ * invalid option values, including a nonzero worker_stack_size below
+ * LANCEDB_MIN_WORKER_STACK_SIZE, fail with LANCEDB_INVALID_ARGUMENT.
+ * The supported worker count is at most 65535; stack sizes must fit in
+ * ptrdiff_t, and the combined worker/blocking count must fit in size_t.
+ * Fields left at 0 use the defaults.
+ *
+ * Configuration does not allocate the runtime. A database call that cannot
+ * initialize the runtime reports LANCEDB_RUNTIME. Accepting a stack size
+ * does not guarantee sufficient stack space for every workload or build.
+ *
+ * @param options - runtime parameters (must not be NULL)
+ * @param error_message - can be NULL to ignore detailed error messages
+ * @return error code
+ */
+LanceDBError lancedb_runtime_configure(const LanceDBRuntimeOptions* options, char** error_message);
+
+/** @} */
+
+/**
  * @defgroup api_table Tables and data
  * @brief Create tables, write and read data, inspect schemas, and change metadata.
  * @{
@@ -2416,26 +2493,6 @@ void lancedb_session_free(LanceDBSession* session);
  * After calling this function, the table pointer must not be used.
  */
 void lancedb_table_free(LanceDBTable* table);
-
-/**
- * Run a callback on an extended stack.
- *
- * If the remaining stack is below red_zone bytes, a new stack segment
- * of stack_size bytes is allocated before calling the callback.
- * Use this to wrap coroutine bodies so that inner FFI calls can reuse
- * the same stack segment instead of allocating one per call.
- *
- * The callback must not unwind across the FFI boundary (no C++ exceptions,
- * no longjmp). In C++ code, wrap the callback body in try/catch.
- * Using an extern "C" function is recommended, though a non-capturing
- * lambda will compile on all major compilers as well.
- *
- * @param callback - function pointer to call on the extended stack (NULL is a safe no-op)
- * @param user_data - opaque pointer passed through to the callback
- * @param red_zone - minimum remaining stack (bytes) before growing
- * @param stack_size - size of the new stack segment (bytes) if growth is needed (clamped to at least red_zone)
- */
-void lancedb_run_on_stack(void (*callback)(void*), void* user_data, size_t red_zone, size_t stack_size);
 
 /**
  * Create table modes for lancedb_table_create_with_options()

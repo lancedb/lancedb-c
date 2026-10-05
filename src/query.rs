@@ -30,13 +30,14 @@ use lancedb_sdk::rerankers::rrf::RRFReranker;
 use lancedb_sdk::rerankers::NormalizeMethod;
 use lancedb_sdk::{ApproxMode, DistanceType, Table};
 
-use crate::connection::{get_runtime, LanceDBTable};
+use crate::connection::LanceDBTable;
 use crate::error::{
     clear_error_message, handle_error, set_custom_error_message, set_invalid_argument_message,
     set_unknown_error_message, LanceDBError,
 };
 use crate::expr::LanceDBExpr;
 use crate::ipc::{self, LanceDBIpcBuffer};
+use crate::runtime::run_blocking;
 use crate::types::{LanceDBDistanceType, LanceDBNormalizeMethod, LanceDBQueryVectorType};
 
 /// Opaque handle to a LanceDB Query
@@ -2799,10 +2800,11 @@ pub unsafe extern "C" fn lancedb_query_explain_plan(
         return LanceDBError::InvalidArgument;
     }
 
-    let query_ref = &*query;
-    let runtime = get_runtime();
+    // The plan does not consume the query, so build an owned SDK query for the
+    // worker before hopping threads; the caller keeps the handle.
+    let rust_query = configured_plain_query(&*query);
 
-    match runtime.block_on(configured_plain_query(query_ref).explain_plan(verbose)) {
+    match run_blocking(async move { rust_query.explain_plan(verbose).await }) {
         Ok(plan) => publish_plan(plan, plan_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -2837,14 +2839,13 @@ pub unsafe extern "C" fn lancedb_vector_query_explain_plan(
         return LanceDBError::InvalidArgument;
     }
 
-    let query_ref = &*query;
-    let runtime = get_runtime();
-    let rust_query = match configured_vector_query(query_ref) {
+    // As above: the plan does not consume the query, build an owned SDK query.
+    let rust_query = match configured_vector_query(&*query) {
         Ok(rust_query) => rust_query,
         Err(error) => return handle_error(&error, error_message),
     };
 
-    match runtime.block_on(rust_query.explain_plan(verbose)) {
+    match run_blocking(async move { rust_query.explain_plan(verbose).await }) {
         Ok(plan) => publish_plan(plan, plan_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -2882,7 +2883,8 @@ pub unsafe extern "C" fn lancedb_query_output_schema(
         return LanceDBError::InvalidArgument;
     }
 
-    match get_runtime().block_on(configured_plain_query(&*query).output_schema()) {
+    let rust_query = configured_plain_query(&*query);
+    match run_blocking(async move { rust_query.output_schema().await }) {
         Ok(schema) => publish_output_schema(schema.as_ref(), schema_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -2930,7 +2932,7 @@ pub unsafe extern "C" fn lancedb_vector_query_output_schema(
         Err(error) => return handle_error(&error, error_message),
     };
 
-    match get_runtime().block_on(rust_query.output_schema()) {
+    match run_blocking(async move { rust_query.output_schema().await }) {
         Ok(schema) => publish_output_schema(schema.as_ref(), schema_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -2967,7 +2969,8 @@ pub unsafe extern "C" fn lancedb_query_analyze_plan(
         return LanceDBError::InvalidArgument;
     }
 
-    match get_runtime().block_on(configured_plain_query(&*query).analyze_plan()) {
+    let rust_query = configured_plain_query(&*query);
+    match run_blocking(async move { rust_query.analyze_plan().await }) {
         Ok(plan) => publish_plan(plan, plan_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -3014,7 +3017,7 @@ pub unsafe extern "C" fn lancedb_vector_query_analyze_plan(
         Err(error) => return handle_error(&error, error_message),
     };
 
-    match get_runtime().block_on(rust_query.analyze_plan()) {
+    match run_blocking(async move { rust_query.analyze_plan().await }) {
         Ok(plan) => publish_plan(plan, plan_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -3024,14 +3027,14 @@ pub unsafe extern "C" fn lancedb_vector_query_analyze_plan(
 fn run_plain_query(
     query: Box<LanceDBQuery>,
 ) -> Result<SendableRecordBatchStream, lancedb_sdk::error::Error> {
-    get_runtime().block_on(async move { configured_plain_query(query.as_ref()).execute().await })
+    run_blocking(async move { configured_plain_query(query.as_ref()).execute().await })
 }
 
 /// Run the vector query held by `query` and return the stream the SDK started
 fn run_vector_query(
     query: Box<LanceDBVectorQuery>,
 ) -> Result<SendableRecordBatchStream, lancedb_sdk::error::Error> {
-    get_runtime().block_on(async move {
+    run_blocking(async move {
         let rust_query = configured_vector_query(query.as_ref())?;
         rust_query.execute().await
     })
@@ -3226,9 +3229,8 @@ pub unsafe extern "C" fn lancedb_query_result_to_arrow(
     }
 
     let result_box = Box::from_raw(result);
-    let runtime = get_runtime();
 
-    match runtime.block_on(async {
+    match run_blocking(async move {
         let batches: Vec<RecordBatch> = result_box.inner.try_collect().await?;
         Ok::<Vec<RecordBatch>, lancedb_sdk::error::Error>(batches)
     }) {
@@ -3328,7 +3330,7 @@ pub unsafe extern "C" fn lancedb_query_result_to_ipc_file(
 
     let schema = stream.schema();
 
-    match get_runtime().block_on(ipc::write_ipc_file_from_stream(schema, stream)) {
+    match run_blocking(ipc::write_ipc_file_from_stream(schema, stream)) {
         Ok(bytes) => {
             *buffer_out = LanceDBIpcBuffer::from_file_bytes(bytes);
             LanceDBError::Success

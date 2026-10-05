@@ -14,12 +14,13 @@ use std::ptr;
 use lancedb_sdk::arrow::SendableRecordBatchStream;
 use lancedb_sdk::query::{ExecutableQuery, Select, TakeQuery};
 
-use crate::connection::{get_runtime, LanceDBTable};
+use crate::connection::LanceDBTable;
 use crate::error::{
     clear_error_message, handle_error, set_custom_error_message, set_invalid_argument_message,
     LanceDBError,
 };
 use crate::query::{query_result_from_stream, LanceDBQueryResult};
+use crate::runtime::run_blocking;
 
 /// Opaque handle to a LanceDB TakeQuery
 #[repr(C)]
@@ -263,7 +264,7 @@ pub unsafe extern "C" fn lancedb_take_query_preserve_order(
 fn run_take_query(
     query: TakeQuery,
 ) -> Result<SendableRecordBatchStream, lancedb_sdk::error::Error> {
-    get_runtime().block_on(async move { query.execute().await })
+    run_blocking(async move { query.execute().await })
 }
 
 /// Execute a take query and return the streaming result

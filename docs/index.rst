@@ -293,8 +293,8 @@ options reports the stages of building the index as they start, advance and comp
 
    options.progress_callback = on_progress;
 
-The callback can be called on the thread that called ``lancedb_table_optimize_indices()``
-as well as on worker threads of the library. It must be thread-safe, return quickly, and
+The callback is called on the library's own threads, not on the thread that called
+``lancedb_table_optimize_indices()``, possibly from several of them at the same time. It must be thread-safe, return quickly, and
 must not call any LanceDB function. Do not hold a lock that the callback takes while
 calling ``lancedb_table_optimize_indices()``. Progress is reported for vector
 indices and for merging the segments of a full-text index. The names of the stages come

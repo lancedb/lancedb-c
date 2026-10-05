@@ -288,6 +288,12 @@ jobs:
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}"
 
+      - name: Test Rust runtime
+        if: matrix.os == 'ubuntu-latest' && matrix.lib_type == 'shared'
+        env:
+          CARGO_BUILD_JOBS: 2
+        run: cargo test --release --lib --target-dir build/target
+
       - name: Test
         run: ctest --preset "${{ matrix.preset }}" -j
 
