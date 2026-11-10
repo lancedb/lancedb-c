@@ -26,6 +26,7 @@ _Static_assert(sizeof(LanceDBFtsOccur) == sizeof(int),
 _Static_assert(sizeof(LanceDBNormalizeMethod) == sizeof(int), "LanceDBNormalizeMethod must have the C int ABI");
 _Static_assert(sizeof(LanceDBIndexType) == sizeof(int), "LanceDBIndexType must have the C int ABI");
 _Static_assert(sizeof(LanceDBOptimizeType) == sizeof(int), "LanceDBOptimizeType must have the C int ABI");
+_Static_assert(sizeof(LanceDBReindexMode) == sizeof(int), "LanceDBReindexMode must have the C int ABI");
 _Static_assert(sizeof(LanceDBBinaryOp) == sizeof(int), "LanceDBBinaryOp must have the C int ABI");
 _Static_assert(sizeof(LanceDBCreateTableMode) == sizeof(int),
                "LanceDBCreateTableMode must have the C int ABI");
@@ -117,6 +118,15 @@ LanceDBError lancedb_test_optimize_with_type(
     int optimize_type,
     char** error_message) {
   return lancedb_table_optimize(table, (LanceDBOptimizeType)optimize_type, error_message);
+}
+
+LanceDBError lancedb_test_optimize_indices_with_mode(
+    const LanceDBTable* table,
+    int mode,
+    char** error_message) {
+  LanceDBOptimizeIndexOptions options = lancedb_optimize_index_options_default();
+  options.mode = (LanceDBReindexMode)mode;
+  return lancedb_table_optimize_indices(table, &options, error_message);
 }
 
 LanceDBError lancedb_test_set_distance_type(

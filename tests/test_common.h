@@ -53,6 +53,10 @@ LanceDBError lancedb_test_optimize_with_type(
     const LanceDBTable* table,
     int optimize_type,
     char** error_message);
+LanceDBError lancedb_test_optimize_indices_with_mode(
+    const LanceDBTable* table,
+    int mode,
+    char** error_message);
 LanceDBError lancedb_test_set_distance_type(
     LanceDBVectorQuery* query,
     int distance_type,

@@ -1227,6 +1227,141 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Table Optimize With Action", "[index]"
   }
 }
 
+TEST_CASE_METHOD(LanceDBFixture, "LanceDB Optimize Scalar Indices", "[index]") {
+  const std::string table_name = "optimize_scalar_indices_test";
+  LanceDBTable* table = create_table_with_data(table_name, 20, 0);
+  REQUIRE(table != nullptr);
+
+  const char* columns[] = {"key"};
+  LanceDBScalarIndexConfig config = {.replace = 0};
+  char* error_message = nullptr;
+  REQUIRE(lancedb_table_create_scalar_index(
+      table, columns, 1, LANCEDB_INDEX_BTREE, &config, &error_message) == LANCEDB_SUCCESS);
+  REQUIRE(error_message == nullptr);
+
+  char** indices = nullptr;
+  size_t count = 0;
+  REQUIRE(lancedb_table_list_indices(table, &indices, &count, &error_message) == LANCEDB_SUCCESS);
+  REQUIRE(count == 1);
+  const std::string index_name = indices[0];
+  lancedb_free_index_list(indices, count);
+
+  const auto add_rows = [&](int num_rows, int start_index) {
+    auto reader = create_reader_from_batch(create_test_record_batch(num_rows, start_index));
+    REQUIRE(reader != nullptr);
+    REQUIRE(lancedb_table_add(table, reader, &error_message) == LANCEDB_SUCCESS);
+    REQUIRE(error_message == nullptr);
+  };
+  const auto index_stats = [&] {
+    LanceDBIndexStats stats = {};
+    REQUIRE(lancedb_table_index_stats(table, index_name.c_str(), &stats, &error_message) == LANCEDB_SUCCESS);
+    REQUIRE(error_message == nullptr);
+    return stats;
+  };
+  LanceDBOptimizeIndexOptions options = lancedb_optimize_index_options_default();
+  const auto optimize_indices = [&] {
+    REQUIRE(lancedb_table_optimize_indices(table, &options, &error_message) == LANCEDB_SUCCESS);
+    REQUIRE(error_message == nullptr);
+  };
+
+  // Add rows the index does not cover
+  add_rows(20, 20);
+
+  LanceDBIndexStats stats = index_stats();
+  REQUIRE(stats.num_indices == 1);
+  REQUIRE(stats.num_indexed_rows == 20);
+  REQUIRE(stats.num_unindexed_rows == 20);
+
+  SECTION("DEFAULT merges the new rows into the existing segment") {
+    REQUIRE(options.mode == LANCEDB_REINDEX_DEFAULT);
+    optimize_indices();
+
+    stats = index_stats();
+    REQUIRE(stats.num_indices == 1);
+    REQUIRE(stats.num_indexed_rows == 40);
+    REQUIRE(stats.num_unindexed_rows == 0);
+  }
+
+  SECTION("APPEND covers the new rows with a new segment") {
+    options.mode = LANCEDB_REINDEX_APPEND;
+    optimize_indices();
+
+    stats = index_stats();
+    REQUIRE(stats.num_indices == 2);
+    REQUIRE(stats.num_indexed_rows == 40);
+    REQUIRE(stats.num_unindexed_rows == 0);
+  }
+
+  SECTION("MERGE collapses the segments") {
+    // Append a segment, and add more rows that no segment covers
+    options.mode = LANCEDB_REINDEX_APPEND;
+    optimize_indices();
+    add_rows(20, 40);
+
+    stats = index_stats();
+    REQUIRE(stats.num_indices == 2);
+    REQUIRE(stats.num_indexed_rows == 40);
+    REQUIRE(stats.num_unindexed_rows == 20);
+
+    // Merge the new rows with both segments
+    options.mode = LANCEDB_REINDEX_MERGE;
+    options.num_indices_to_merge = 2;
+    optimize_indices();
+
+    stats = index_stats();
+    REQUIRE(stats.num_indices == 1);
+    REQUIRE(stats.num_indexed_rows == 60);
+    REQUIRE(stats.num_unindexed_rows == 0);
+  }
+
+  SECTION("RETRAIN of a scalar index behaves like DEFAULT") {
+    // Append a segment, and add more rows that no segment covers
+    options.mode = LANCEDB_REINDEX_APPEND;
+    optimize_indices();
+    add_rows(20, 40);
+
+    stats = index_stats();
+    REQUIRE(stats.num_indices == 2);
+    REQUIRE(stats.num_indexed_rows == 40);
+    REQUIRE(stats.num_unindexed_rows == 20);
+
+    // A scalar index has nothing to train, so the new rows are merged into the newest
+    // segment, and the segments are not collapsed
+    options.mode = LANCEDB_REINDEX_RETRAIN;
+    optimize_indices();
+
+    stats = index_stats();
+    REQUIRE(stats.num_indices == 2);
+    REQUIRE(stats.num_indexed_rows == 60);
+    REQUIRE(stats.num_unindexed_rows == 0);
+  }
+
+  SECTION("Transaction properties are accepted, and only a commit stores them") {
+    const unsigned long long version_before = lancedb_table_version(table);
+
+    const char* keys[] = {"job_id", "source"};
+    const char* values[] = {"42", "test"};
+    options.mode = LANCEDB_REINDEX_APPEND;
+    options.transaction_property_keys = keys;
+    options.transaction_property_values = values;
+    options.num_transaction_properties = 2;
+    optimize_indices();
+
+    const unsigned long long version_after = lancedb_table_version(table);
+    REQUIRE(version_after > version_before);
+    REQUIRE(index_stats().num_unindexed_rows == 0);
+
+    // With nothing left to index, the reindex succeeds without a commit, so there is
+    // no version to store its properties with
+    const char* other_values[] = {"43", "test"};
+    options.transaction_property_values = other_values;
+    optimize_indices();
+    REQUIRE(lancedb_table_version(table) == version_after);
+  }
+
+  lancedb_table_free(table);
+}
+
 
 TEST_CASE_METHOD(LanceDBFixture, "LanceDB Index - invalid arguments", "[index]") {
   const std::string table_name = "index_invalid_args_test";
@@ -1399,6 +1534,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB C enum inputs are validated", "[index]
   const int invalid_index_types[] = {-1, 42, LANCEDB_INDEX_UNKNOWN};
   const int invalid_distance_types[] = {-1, 4};
   const int invalid_optimize_types[] = {-1, 4};
+  const int invalid_reindex_modes[] = {-1, 4};
 
   SECTION("Scalar index rejects an out-of-range index type") {
     for (const int index_type : invalid_index_types) {
@@ -1452,6 +1588,18 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB C enum inputs are validated", "[index]
       char* error_message = nullptr;
       REQUIRE(lancedb_test_optimize_with_type(
           table, optimize_type, &error_message) == LANCEDB_INVALID_ARGUMENT);
+      REQUIRE(error_message != nullptr);
+      lancedb_free_string(error_message);
+    }
+    REQUIRE(lancedb_table_version(table) == version_before);
+  }
+
+  SECTION("Optimize indices rejects an out-of-range reindex mode without changing the table") {
+    const auto version_before = lancedb_table_version(table);
+    for (const int mode : invalid_reindex_modes) {
+      char* error_message = nullptr;
+      REQUIRE(lancedb_test_optimize_indices_with_mode(
+          table, mode, &error_message) == LANCEDB_INVALID_ARGUMENT);
       REQUIRE(error_message != nullptr);
       lancedb_free_string(error_message);
     }
