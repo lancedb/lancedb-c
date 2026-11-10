@@ -201,6 +201,8 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Index Stats", "[index]") {
     // After creating the index, all rows should be indexed
     REQUIRE(stats.num_indexed_rows == 100);
     REQUIRE(stats.num_unindexed_rows == 0);
+    REQUIRE(stats.num_indices == 1);
+    REQUIRE(stats.index_type == LANCEDB_INDEX_BTREE);
 
     lancedb_table_free(table);
   }
@@ -1393,7 +1395,8 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB C enum inputs are validated", "[index]
 
   const char* scalar_columns[] = {"key"};
   const char* vector_columns[] = {"data"};
-  const int invalid_index_types[] = {-1, 42};
+  // LANCEDB_INDEX_UNKNOWN is only reported by the index stats, it cannot be created
+  const int invalid_index_types[] = {-1, 42, LANCEDB_INDEX_UNKNOWN};
   const int invalid_distance_types[] = {-1, 4};
   const int invalid_optimize_types[] = {-1, 4};
 

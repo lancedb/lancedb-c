@@ -17,7 +17,7 @@ use lancedb_sdk::index::vector::{
     IvfFlatIndexBuilder, IvfHnswFlatIndexBuilder, IvfHnswPqIndexBuilder, IvfHnswSqIndexBuilder,
     IvfPqIndexBuilder, IvfRqIndexBuilder, IvfSqIndexBuilder,
 };
-use lancedb_sdk::index::Index;
+use lancedb_sdk::index::{Index, IndexType};
 
 use crate::connection::{get_runtime, LanceDBTable};
 use crate::error::{
@@ -43,6 +43,30 @@ pub enum LanceDBIndexType {
     IvfRq = 10,
     IvfHnswFlat = 11,
     Fm = 12,
+    /// An index type this version of the bindings does not know. Only reported by the
+    /// index stats, it cannot be created
+    Unknown = 99,
+}
+
+impl From<IndexType> for LanceDBIndexType {
+    fn from(index_type: IndexType) -> Self {
+        match index_type {
+            IndexType::IvfFlat => Self::IvfFlat,
+            IndexType::IvfSq => Self::IvfSq,
+            IndexType::IvfPq => Self::IvfPq,
+            IndexType::IvfRq => Self::IvfRq,
+            IndexType::IvfHnswPq => Self::IvfHnswPq,
+            IndexType::IvfHnswSq => Self::IvfHnswSq,
+            IndexType::IvfHnswFlat => Self::IvfHnswFlat,
+            IndexType::BTree => Self::BTree,
+            IndexType::Bitmap => Self::Bitmap,
+            IndexType::LabelList => Self::LabelList,
+            IndexType::Fm => Self::Fm,
+            IndexType::FTS => Self::FTS,
+            // the SDK also reports index types these bindings cannot create
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// Apply the parameters shared by all the vector index types to an index builder
@@ -383,6 +407,7 @@ unsafe fn build_index_from_options(
         LanceDBIndexType::Bitmap => Ok(Index::Bitmap(BitmapIndexBuilder::default())),
         LanceDBIndexType::LabelList => Ok(Index::LabelList(LabelListIndexBuilder::default())),
         LanceDBIndexType::Fm => Ok(Index::Fm(FmIndexBuilder::default())),
+        LanceDBIndexType::Unknown => Err("LANCEDB_INDEX_UNKNOWN cannot be created".to_string()),
         LanceDBIndexType::FTS => {
             let mut builder = FtsIndexBuilder::default();
             if let Some(value) = optional_string(options.fts_base_tokenizer, "fts_base_tokenizer")?
@@ -1319,6 +1344,7 @@ pub struct LanceDBIndexStats {
     pub num_indexed_rows: usize,
     pub num_unindexed_rows: usize,
     pub num_indices: u32,
+    pub index_type: LanceDBIndexType,
 }
 
 /// Get statistics for a named index on the table
@@ -1353,19 +1379,22 @@ pub unsafe extern "C" fn lancedb_table_index_stats(
     let tbl = &(*table).inner;
     let runtime = get_runtime();
 
-    match runtime.block_on(tbl.index_stats(name_str)) {
-        Ok(Some(stats)) => {
-            (*stats_out).num_indexed_rows = stats.num_indexed_rows;
-            (*stats_out).num_unindexed_rows = stats.num_unindexed_rows;
-            (*stats_out).num_indices = stats.num_indices.unwrap_or(0);
-            LanceDBError::Success
-        }
+    let stats = match runtime.block_on(tbl.index_stats(name_str)) {
+        Ok(Some(stats)) => stats,
         Ok(None) => {
-            // Index not found
-            LanceDBError::IndexNotFound
+            set_custom_error_message(error_message, &format!("Index not found: {name_str}"));
+            return LanceDBError::IndexNotFound;
         }
-        Err(e) => handle_error(&e, error_message),
-    }
+        Err(e) => return handle_error(&e, error_message),
+    };
+
+    *stats_out = LanceDBIndexStats {
+        num_indexed_rows: stats.num_indexed_rows,
+        num_unindexed_rows: stats.num_unindexed_rows,
+        num_indices: stats.num_indices.unwrap_or(0),
+        index_type: stats.index_type.into(),
+    };
+    LanceDBError::Success
 }
 
 /// Statistics of a single index, as reported by the Rust SDK

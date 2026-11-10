@@ -789,3 +789,93 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Index - create index options", 
     lancedb_table_free(table);
   }
 }
+
+// Create an IVF_PQ index on the "data" column
+static void create_ivf_pq_index(LanceDBTable* table) {
+  const char* columns[] = {"data"};
+  LanceDBVectorIndexConfig config = {
+    .num_partitions = 4,
+    .num_sub_vectors = 2,
+    .max_iterations = -1,
+    // Lance trains fewer partitions than requested when the table holds less than
+    // sample_rate vectors per partition, so keep the rate low enough for the test tables
+    .sample_rate = 32.0f,
+    .distance_type = LANCEDB_DISTANCE_L2,
+    .replace = 0
+  };
+  char* error_message = nullptr;
+  REQUIRE(lancedb_table_create_vector_index(
+      table, columns, 1, LANCEDB_INDEX_IVF_PQ, &config, &error_message) == LANCEDB_SUCCESS);
+  REQUIRE(error_message == nullptr);
+}
+
+// The names of the indices on the table
+static std::vector<std::string> list_index_names(LanceDBTable* table) {
+  char** indices = nullptr;
+  size_t count = 0;
+  char* error_message = nullptr;
+  REQUIRE(lancedb_table_list_indices(table, &indices, &count, &error_message) == LANCEDB_SUCCESS);
+  REQUIRE(error_message == nullptr);
+  std::vector<std::string> names;
+  for (size_t i = 0; i < count; ++i) {
+    names.emplace_back(indices[i]);
+  }
+  lancedb_free_index_list(indices, count);
+  return names;
+}
+
+// The name of the only index on the table
+static std::string single_index_name(LanceDBTable* table) {
+  const auto names = list_index_names(table);
+  REQUIRE(names.size() == 1);
+  return names[0];
+}
+
+static void add_rows(LanceDBTable* table, int num_rows, int start_index) {
+  auto reader = create_reader_from_batch(create_test_record_batch(num_rows, start_index));
+  REQUIRE(reader != nullptr);
+  char* error_message = nullptr;
+  REQUIRE(lancedb_table_add(table, reader, &error_message) == LANCEDB_SUCCESS);
+  REQUIRE(error_message == nullptr);
+}
+
+static LanceDBIndexStats index_stats(LanceDBTable* table, const std::string& index_name) {
+  LanceDBIndexStats stats = {};
+  char* error_message = nullptr;
+  REQUIRE(lancedb_table_index_stats(table, index_name.c_str(), &stats, &error_message) == LANCEDB_SUCCESS);
+  REQUIRE(error_message == nullptr);
+  return stats;
+}
+
+TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Index Stats", "[vector_index]") {
+  const std::string table_name = "vector_index_stats_test";
+
+  SECTION("Stats describe the index and its coverage") {
+    LanceDBTable* table = create_table_with_data(table_name, 256, 0);
+    REQUIRE(table != nullptr);
+    create_ivf_pq_index(table);
+    const std::string index_name = single_index_name(table);
+
+    LanceDBIndexStats stats = index_stats(table, index_name);
+    REQUIRE(stats.index_type == LANCEDB_INDEX_IVF_PQ);
+    REQUIRE(stats.num_indices == 1);
+    REQUIRE(stats.num_indexed_rows == 256);
+    REQUIRE(stats.num_unindexed_rows == 0);
+
+    // New rows are not covered by the index
+    add_rows(table, 50, 256);
+    stats = index_stats(table, index_name);
+    REQUIRE(stats.num_indexed_rows == 256);
+    REQUIRE(stats.num_unindexed_rows == 50);
+
+    // Optimizing the index covers the new rows
+    char* error_message = nullptr;
+    REQUIRE(lancedb_table_optimize(table, LANCEDB_OPTIMIZE_INDEX, &error_message) == LANCEDB_SUCCESS);
+    REQUIRE(error_message == nullptr);
+    stats = index_stats(table, index_name);
+    REQUIRE(stats.num_indexed_rows == 306);
+    REQUIRE(stats.num_unindexed_rows == 0);
+
+    lancedb_table_free(table);
+  }
+}

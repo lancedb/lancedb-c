@@ -464,7 +464,9 @@ typedef enum {
     LANCEDB_INDEX_IVF_SQ = 9,
     LANCEDB_INDEX_IVF_RQ = 10,
     LANCEDB_INDEX_IVF_HNSW_FLAT = 11,
-    LANCEDB_INDEX_FM = 12
+    LANCEDB_INDEX_FM = 12,
+    LANCEDB_INDEX_UNKNOWN = 99   // An index type unknown to this version of the library. Only
+                                 // reported by lancedb_table_index_stats(); cannot be created
 } LanceDBIndexType;
 
 /**
@@ -6676,7 +6678,8 @@ void lancedb_free_index_list(char** indices, size_t count);
 typedef struct {
     size_t num_indexed_rows;     // Rows covered by the index
     size_t num_unindexed_rows;   // Rows not yet indexed
-    unsigned int num_indices;    // Number of index parts (0 if unknown)
+    unsigned int num_indices;    // Number of index parts (segments/delta indices, 0 if unknown)
+    LanceDBIndexType index_type; // IVF_PQ, BTREE, FTS, ...
 } LanceDBIndexStats;
 
 /**
