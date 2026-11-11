@@ -277,6 +277,29 @@ successful call that finds nothing to commit does not store them. The call does 
 whether it made a commit, and comparing ``lancedb_table_version()`` before and after it
 does not tell either, since concurrent writers can also advance the version.
 
+A reindex of a large table can take a long time. Setting ``progress_callback`` in the
+options reports the stages of building the index as they start, advance and complete:
+
+.. code-block:: c
+
+   static void on_progress(LanceDBIndexProgressEvent event, const char* stage,
+                           uint64_t value, const char* unit, void* user_data) {
+       if (event == LANCEDB_INDEX_PROGRESS_STAGE_START) {
+           printf("%s: started, %llu %s\n", stage, (unsigned long long)value, unit);
+       } else if (event == LANCEDB_INDEX_PROGRESS_STAGE_COMPLETE) {
+           printf("%s: completed\n", stage);
+       }
+   }
+
+   options.progress_callback = on_progress;
+
+The callback can be called on the thread that called ``lancedb_table_optimize_indices()``
+as well as on worker threads of the library. It must be thread-safe, return quickly, and
+must not call any LanceDB function. Do not hold a lock that the callback takes while
+calling ``lancedb_table_optimize_indices()``. Progress is reported for vector
+indices and for merging the segments of a full-text index. The names of the stages come
+from Lance and may change between versions.
+
 ``lancedb_table_index_stats()`` provides the inputs for that decision:
 
 - ``num_unindexed_rows`` above zero: run ``APPEND``.
