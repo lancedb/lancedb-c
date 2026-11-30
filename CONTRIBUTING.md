@@ -202,5 +202,6 @@ The public versioning, ABI and package layout are documented in
 package publication, retry recovery and tag-immutability rules are in
 [RELEASING.md](RELEASING.md).
 
-The `Shared Library Packages` workflow publishes releases from explicitly
-dispatched SemVer tags. Stable releases require a maintainer decision.
+The `Shared Library Packages` workflow verifies the final version in its
+release PR and publishes the verified archives when an authorized maintainer
+pushes its release tag. Stable releases require a maintainer decision.

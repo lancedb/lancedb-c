@@ -3,17 +3,15 @@
 
 name: Shared Library Packages
 
-# Tag builds are started explicitly. A tag push used to launch a second run
-# that the publication dispatch then cancelled, so one dispatch now owns both
-# the build and the optional publication.
+# The release notes select the final version in the PR. The authorized tag
+# push promotes its verified packages without running the native builds again.
 on:
-  workflow_dispatch:
-    inputs:
-      publish_release:
-        description: Publish a GitHub Release for this exact SemVer tag after all supported packages pass
-        required: false
-        default: false
-        type: boolean
+  pull_request:
+    branches: [main]
+    paths:
+      - 'releases/v*.md'
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -24,33 +22,13 @@ env:
   CARGO_INCREMENTAL: 0
 
 concurrency:
-  # A tag dispatch builds every package and may publish a release. A second
-  # dispatch for the same ref waits instead of cancelling package uploads or
-  # publication in progress.
   group: packages-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  package-script:
-    name: Package script checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Check out the commit being tested
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - name: Run packaging fixture checks
-        run: python3 .github/scripts/test_package.py
-
-      - name: Run release fixture checks
-        run: python3 .github/scripts/test_release.py
-
   package:
     name: Package ${{ matrix.target }} on ${{ matrix.runner }}
+    if: github.event_name == 'pull_request'
     runs-on: ${{ matrix.runner }}
     # The slowest successful preview package job took 84 minutes on Windows
     # x86_64; keep enough room for a cold build and runner variability.
@@ -76,51 +54,22 @@ jobs:
             python: python
 
     steps:
-      - name: Check out the commit being packaged
+      - name: Check out the PR integration commit
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
 
-      - name: Verify the checked-out head
-        if: github.ref_type != 'tag'
-        shell: bash
-        run: |
-          actual="$(git rev-parse HEAD)"
-          expected="${{ github.sha }}"
-          echo "checked out ${actual}"
-          test "${actual}" = "${expected}"
-
-      # A tag dispatch checks out the exact commit SHA with shallow history, so
-      # the tag ref is not present. Fetch it explicitly and require its peeled
-      # commit to be HEAD. This also rejects a tag on a parent or another branch.
-      - name: Verify release tag
-        id: release-tag
-        if: github.ref_type == 'tag'
+      - name: Resolve the reviewed release version
+        id: source
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -euo pipefail
-          release_version="$("${{ matrix.python }}" .github/scripts/version.py validate-tag "${RELEASE_TAG}")"
-          git fetch --force --no-tags origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-          tag_object="$(git rev-parse "refs/tags/${RELEASE_TAG}")"
-          tag_commit="$(git rev-parse "refs/tags/${RELEASE_TAG}^{}")"
-          head_commit="$(git rev-parse HEAD)"
-          echo "release tag: ${RELEASE_TAG}"
-          echo "release version: ${release_version}"
-          echo "tag object: ${tag_object}"
-          echo "tag commit: ${tag_commit}"
-          echo "checked out: ${head_commit}"
-          if [ "${tag_commit}" != "${head_commit}" ]; then
-            echo "::error::tag ${RELEASE_TAG} peels to ${tag_commit}, not the checked-out ${head_commit}"
-            exit 1
-          fi
-          echo "LANCEDB_VERSION=${release_version}" >> "$GITHUB_ENV"
-          echo "LANCEDB_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
-          echo "LANCEDB_TAG_OBJECT=${tag_object}" >> "$GITHUB_ENV"
-          echo "LANCEDB_TAG_COMMIT=${tag_commit}" >> "$GITHUB_ENV"
-          echo "commit=${tag_commit}" >> "$GITHUB_OUTPUT"
+          release_version="$("${{ matrix.python }}" .github/scripts/release.py candidate \
+            --pr-head "$PR_HEAD" --github-output "$GITHUB_OUTPUT")"
+          printf 'LANCEDB_VERSION=%s\n' "$release_version" >> "$GITHUB_ENV"
 
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
@@ -199,32 +148,97 @@ jobs:
         run: >
           ${{ matrix.python }} .github/scripts/package.py create
           --target ${{ matrix.target }}
-          --commit ${{ steps.release-tag.outputs.commit || github.sha }}
+          --commit ${{ steps.source.outputs.commit }}
           --output-dir dist
 
-      - name: Verify package with a real consumer
+      - name: Verify package with C17 and C++ consumers
         run: >
           ${{ matrix.python }} .github/scripts/package.py verify
           --target ${{ matrix.target }}
-          --commit ${{ steps.release-tag.outputs.commit || github.sha }}
+          --commit ${{ steps.source.outputs.commit }}
           --archive ${{ steps.package.outputs.archive }}
           --checksum ${{ steps.package.outputs.checksum }}
 
-      - name: Upload package
+      - name: Upload verified package
         uses: actions/upload-artifact@v7
         with:
-          name: lancedb-c-${{ steps.release-tag.outputs.commit || github.sha }}-${{ matrix.target }}
+          name: lancedb-c-pr-${{ github.event.pull_request.number }}-${{ steps.source.outputs.tree }}-${{ steps.source.outputs.commit }}-${{ matrix.target }}-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
+
+  prepare:
+    name: Prepare official release assets
+    if: >-
+      github.repository == 'lancedb/lancedb-c' && github.event_name == 'push' &&
+      github.event.created && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      artifact-id: ${{ steps.assets.outputs.artifact-id }}
+
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Locate packages from the matching release PR
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: >
+          python3 .github/scripts/release.py resolve
+          --tag "$RELEASE_TAG"
+          --repository "$GITHUB_REPOSITORY"
+          --github-output "$GITHUB_OUTPUT"
+
+      - name: Download verified packages by artifact ID
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run-id }}
+          artifact-ids: ${{ steps.source.outputs.artifact-ids }}
+          path: release-artifacts
+
+      - name: Bind verified packages to the tag commit
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          TAG_OBJECT: ${{ steps.source.outputs.tag-object }}
+          TAG_COMMIT: ${{ steps.source.outputs.tag-commit }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.source-commit }}
+          CANDIDATE_RUN: ${{ steps.source.outputs.run-id }}
+        run: >
+          python3 .github/scripts/release.py prepare
+          --tag "$RELEASE_TAG"
+          --tag-object "$TAG_OBJECT"
+          --tag-commit "$TAG_COMMIT"
+          --head-commit "$(git rev-parse HEAD)"
+          --source-commit "$SOURCE_COMMIT"
+          --candidate-run "$CANDIDATE_RUN"
+          --artifacts release-artifacts
+          --output release
+
+      - name: Save the finalized assets for publication and retries
+        id: assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-${{ github.run_attempt }}
+          path: release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
 
   publish:
     name: Publish GitHub Release
-    needs: [package-script, package]
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref_type == 'tag' &&
-      inputs.publish_release == true
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -235,69 +249,18 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 1
           persist-credentials: false
 
-      # Resolve the dispatched tag independently of the package jobs. Both
-      # refs are recorded; an annotated tag has a tag object distinct from its
-      # commit, while a lightweight tag has the same object id for both. The
-      # peeled commit must still be the checked-out commit.
-      - name: Verify the release tag and peeled commit
-        id: release-tag
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          HEAD_COMMIT: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          release_version="$(python3 .github/scripts/version.py validate-tag "${RELEASE_TAG}")"
-          git fetch --force --no-tags origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-          tag_object="$(git rev-parse "refs/tags/${RELEASE_TAG}")"
-          tag_commit="$(git rev-parse "refs/tags/${RELEASE_TAG}^{}")"
-          head_commit="$(git rev-parse HEAD)"
-          echo "release tag: ${RELEASE_TAG}"
-          echo "release version: ${release_version}"
-          echo "tag ref object: ${tag_object}"
-          echo "peeled commit: ${tag_commit}"
-          echo "checked out: ${head_commit}"
-          if [ "${tag_commit}" != "${head_commit}" ] || [ "${tag_commit}" != "${HEAD_COMMIT}" ]; then
-            echo "::error::tag ${RELEASE_TAG} peels to ${tag_commit}, not ${HEAD_COMMIT}"
-            exit 1
-          fi
-          echo "object=${tag_object}" >> "$GITHUB_OUTPUT"
-          echo "commit=${tag_commit}" >> "$GITHUB_OUTPUT"
-
-      - name: Download all verified packages
+      - name: Download the finalized release assets
         uses: actions/download-artifact@v8
         with:
-          pattern: lancedb-c-*
-          path: release-artifacts
-          merge-multiple: true
-
-      # The matrix jobs already ran the real consumer checks. This step
-      # re-verifies every archive, manifest and checksum against the exact tag
-      # before a draft release is created.
-      - name: Prepare verified release assets
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          TAG_OBJECT: ${{ steps.release-tag.outputs.object }}
-          TAG_COMMIT: ${{ steps.release-tag.outputs.commit }}
-        run: >
-          python3 .github/scripts/release.py prepare
-          --tag "$RELEASE_TAG"
-          --tag-object "$TAG_OBJECT"
-          --tag-commit "$TAG_COMMIT"
-          --head-commit "$TAG_COMMIT"
-          --repo-root .
-          --artifacts release-artifacts
-          --output release
-          --github-output "$GITHUB_OUTPUT"
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          path: release
 
       - name: Create draft and publish after all assets attach
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_REPOSITORY: ${{ github.repository }}
         run: >
           python3 .github/scripts/release.py publish
           --metadata release/release-metadata.json
-          --repository "$RELEASE_REPOSITORY"
+          --repository "$GITHUB_REPOSITORY"

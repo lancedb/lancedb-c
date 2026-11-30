@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright The LanceDB Authors
-"""Verify tagged lancedb-c packages and publish their GitHub Release.
+"""Promote the verified lancedb-c packages from a merged release PR.
 
-The package matrix uploads one archive and one sibling checksum per supported
-target.  This module treats those artifacts as untrusted input: it re-verifies
-their contents against the exact tag, writes the combined checksum inventory
-and release notes, and only then exposes a draft release.
-
-The release notes record the tag ref object, peeled commit, the locked LanceDB
-and Lance crate versions and checksums, and the SHA-256 of every published archive.
+The native builds and consumers run on the PR integration commit. After
+squash, finalize the archive identity against the signed tag and publish the
+verified final bytes with their provenance and reviewed release notes.
 """
 
 from __future__ import annotations
@@ -52,6 +48,13 @@ class ReleaseTag:
     commit: str
     prerelease: bool
     tag_type: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Candidate:
+    commit: str
+    run_id: int
+    artifact_ids: tuple[int, ...]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -98,15 +101,7 @@ def parse_release_tag(
     return ReleaseTag(name, release_version, tag_object, commit, prerelease, tag_type)
 
 
-def verify_remote_tag(metadata: dict, remote: str) -> None:
-    """Read the tag ref and peeled object from the exact remote without writing.
-
-    GitHub exposes tag reads and release writes as separate API calls, so this
-    check narrows, but cannot eliminate, a tag move between the check and a
-    release write. Atomicity would require server-side tag immutability and
-    release protection; this workflow does not change repository settings.
-    """
-    tag = metadata["tag"]
+def remote_tag_refs(tag: str, remote: str) -> tuple[str, str]:
     ref = f"refs/tags/{tag}"
     peeled_ref = f"{ref}^{{}}"
     completed = subprocess.run(
@@ -133,13 +128,13 @@ def verify_remote_tag(metadata: dict, remote: str) -> None:
         entries[name] = sha
     if ref not in entries:
         fail(f"release tag disappeared from {remote}: {ref}")
-    remote_object = entries[ref]
-    if peeled_ref in entries:
-        remote_commit = entries[peeled_ref]
-        remote_type = "annotated"
-    else:
-        remote_commit = remote_object
-        remote_type = "lightweight"
+    return entries[ref], entries.get(peeled_ref, entries[ref])
+
+
+def verify_remote_tag(metadata: dict, remote: str) -> None:
+    """Check both tag identities immediately before a separate release write."""
+    remote_object, remote_commit = remote_tag_refs(metadata["tag"], remote)
+    remote_type = "lightweight" if remote_object == remote_commit else "annotated"
     if remote_object != metadata["tagObject"]:
         fail(
             f"release tag ref object moved: {remote_object} != "
@@ -177,10 +172,52 @@ def expected_names(commit: str) -> Dict[str, str]:
     return names
 
 
+def git_output(repo_root: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        text=True,
+        capture_output=True,
+    )
+    if completed.returncode != 0:
+        fail(f"git {' '.join(args)} failed: {completed.stderr.strip()}")
+    return completed.stdout.strip()
+
+
+def planned_tag(repo_root: Path, parent: str, commit: str) -> str:
+    paths = git_output(
+        repo_root, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=A",
+        parent, commit, "--", "releases/v*.md",
+    ).split("\0")
+    notes = [path for path in paths if path]
+    if len(notes) != 1:
+        fail("a release adds exactly one releases/v<version>.md file")
+    path = notes[0]
+    tag = Path(path).stem
+    if path != f"releases/{tag}.md" or version_policy.parse_tag(tag) is None:
+        fail(f"invalid release notes path {path!r}; expected releases/v<SemVer>.md")
+    if not read_tagged_file(repo_root, commit, path).strip():
+        fail(f"release notes are empty: {path}")
+    return tag
+
+
+def candidate_inputs(args: argparse.Namespace) -> None:
+    repo_root = Path(args.repo_root)
+    if git_output(repo_root, "rev-parse", "HEAD^2") != args.pr_head:
+        fail("the checkout is not the integration commit for this pull request head")
+    tag = planned_tag(repo_root, "HEAD^1", "HEAD")
+    set_github_output(args.github_output, {
+        "tree": git_output(repo_root, "rev-parse", "HEAD^{tree}"),
+        "commit": git_output(repo_root, "rev-parse", "HEAD"),
+    })
+    print(version_policy.validate_tag(tag))
+
+
 def collect_artifacts(
     artifacts: Path,
+    output: Path,
     repo_root: Path,
     tag: ReleaseTag,
+    source_commit: str,
     locked: dict[str, dict[str, str]],
 ) -> List[PackageArtifact]:
     if not artifacts.is_dir():
@@ -192,7 +229,7 @@ def collect_artifacts(
             fail(f"duplicate package artifact: {path.name}")
         by_name[path.name] = path
 
-    expected = expected_names(tag.commit)
+    expected = expected_names(source_commit)
     missing = sorted(set(expected) - set(by_name))
     extra = sorted(set(by_name) - set(expected))
     if missing:
@@ -202,13 +239,51 @@ def collect_artifacts(
 
     result: List[PackageArtifact] = []
     for target in release_targets():
-        archive_name = f"{package.PACKAGE_NAME}-{tag.commit}-{target.name}.tar.gz"
+        archive_name = f"{package.PACKAGE_NAME}-{source_commit}-{target.name}.tar.gz"
         archive = by_name[archive_name]
         checksum = by_name[f"{archive_name}.sha256"]
         digest = package.verify_archive_checksum(archive, checksum)
-        verify_archive_contents(archive, repo_root, target, tag, locked)
-        result.append(PackageArtifact(target, archive, checksum, digest))
+        with tempfile.TemporaryDirectory(prefix="lancedb-c-release-verify-") as temp:
+            work_dir = Path(temp)
+            root, modes, inventory = verify_archive_contents(
+                archive, work_dir, repo_root, target, source_commit, tag.version, locked
+            )
+            if source_commit == tag.commit:
+                final_archive = output / archive.name
+                shutil.copyfile(archive, final_archive)
+            else:
+                final_archive = finalize_archive(root, modes, inventory, output, tag)
+                _, final_modes, final_inventory = verify_archive_contents(
+                    final_archive, work_dir / "final", repo_root, target,
+                    tag.commit, tag.version, locked,
+                )
+                if final_modes != modes or final_inventory != inventory:
+                    fail(f"finalizing {archive.name} changed package contents or modes")
+                digest = package.sha256_file(final_archive)
+        final_checksum = output / f"{final_archive.name}.sha256"
+        package.write_lf(final_checksum, f"{digest}  {final_archive.name}\n")
+        result.append(PackageArtifact(target, final_archive, final_checksum, digest))
     return result
+
+
+def finalize_archive(
+    root: Path, modes: dict[str, int], inventory: dict[str, str],
+    output: Path, tag: ReleaseTag,
+) -> Path:
+    """Rebind only the package identity and its checksums after squash."""
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["commit"] = tag.commit
+    package.write_lf(manifest_path, json.dumps(manifest, indent=2) + "\n")
+    inventory["manifest.json"] = package.sha256_file(manifest_path)
+    package.write_lf(root / "SHA256SUMS", "".join(
+        f"{digest}  {name}\n" for name, digest in sorted(inventory.items())
+    ))
+    final_root = root.with_name(f"{package.PACKAGE_NAME}-{tag.commit}-{manifest['target']}")
+    root.rename(final_root)
+    final_archive = output / f"{final_root.name}.tar.gz"
+    package.write_deterministic_tar(final_root, final_archive, modes)
+    return final_archive
 
 
 def read_tagged_file(repo_root: Path, commit: str, relative: str) -> bytes:
@@ -228,80 +303,85 @@ def read_tagged_file(repo_root: Path, commit: str, relative: str) -> bytes:
 
 def verify_archive_contents(
     archive: Path,
+    work_dir: Path,
     repo_root: Path,
     target: package.Target,
-    tag: ReleaseTag,
+    commit: str,
+    version: str,
     locked: dict[str, dict[str, str]],
-) -> None:
-    package_root_name = f"{package.PACKAGE_NAME}-{tag.commit}-{target.name}"
-    with tempfile.TemporaryDirectory(prefix="lancedb-c-release-verify-") as temp:
-        work_dir = Path(temp)
-        package.extract_tar(archive, work_dir)
-        top_level = sorted(path.name for path in work_dir.iterdir())
-        if top_level != [package_root_name]:
-            fail(f"{archive.name} does not contain exactly one package root: {top_level}")
-        package_root = package.find_package_root(work_dir, package_root_name)
+) -> tuple[Path, dict[str, int], dict[str, str]]:
+    root_name = f"{package.PACKAGE_NAME}-{commit}-{target.name}"
+    archive_modes = package.extract_tar(archive, work_dir)
+    top_level = sorted(path.name for path in work_dir.iterdir())
+    if top_level != [root_name]:
+        fail(f"{archive.name} does not contain exactly one package root: {top_level}")
+    root = package.find_package_root(work_dir, root_name)
 
-        manifest_path = package_root / "manifest.json"
-        if not manifest_path.is_file():
-            fail(f"{archive.name} has no manifest.json")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        expected_manifest = package.package_manifest(target, tag.commit, tag.version, locked)
-        if manifest != expected_manifest:
-            fail(
-                f"{archive.name} manifest mismatch:\n"
-                f"{json.dumps(manifest, indent=2)}\n!=\n"
-                f"{json.dumps(expected_manifest, indent=2)}"
-            )
-
-        package.verify_checksums(package_root)
-        inventory = package.read_checksum_inventory(package_root)
-        expected_files = {
-            "LICENSE",
-            manifest["include"],
-            "manifest.json",
-        } | package.library_members(target, tag.version)
-        if set(inventory) != expected_files:
-            fail(
-                f"{archive.name} has unexpected package members: "
-                f"{sorted(set(inventory) - expected_files)}"
-            )
-        actual_members = {
-            path.relative_to(package_root).as_posix()
-            for path in package_root.rglob("*")
-        }
-        expected_members = {
-            "include",
-            "include/lancedb.h",
-            "lib",
-            manifest["license"],
-            "manifest.json",
-            "SHA256SUMS",
-        } | package.library_members(target, tag.version)
-        if actual_members != expected_members:
-            fail(
-                f"{archive.name} has unexpected package paths: "
-                f"{sorted(actual_members - expected_members)}"
-            )
-
-        expected_header = package.render_header(
-            read_tagged_file(repo_root, tag.commit, manifest["include"]), tag.version
+    manifest_path = root / "manifest.json"
+    if not manifest_path.is_file():
+        fail(f"{archive.name} has no manifest.json")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected_manifest = package.package_manifest(target, commit, version, locked)
+    if manifest != expected_manifest:
+        fail(
+            f"{archive.name} manifest mismatch:\n"
+            f"{json.dumps(manifest, indent=2)}\n!=\n"
+            f"{json.dumps(expected_manifest, indent=2)}"
         )
-        package_header = package_root / manifest["include"]
-        if package_header.read_bytes() != expected_header:
-            fail(
-                f"{archive.name} {manifest['include']} is not the rendered header "
-                f"for {tag.version}"
-            )
-        tagged_license = read_tagged_file(repo_root, tag.commit, manifest["license"])
-        if (package_root / manifest["license"]).read_bytes() != tagged_license:
-            fail(f"{archive.name} {manifest['license']} does not match the tagged source")
+
+    package.verify_checksums(root)
+    inventory = package.read_checksum_inventory(root)
+    expected_files = {
+        "LICENSE", manifest["include"], "manifest.json",
+    } | package.library_members(target, version)
+    if set(inventory) != expected_files:
+        fail(
+            f"{archive.name} has unexpected package members: "
+            f"{sorted(set(inventory) - expected_files)}"
+        )
+    actual_members = {path.relative_to(root).as_posix() for path in root.rglob("*")}
+    expected_members = {"include", "lib", "SHA256SUMS"} | expected_files
+    if actual_members != expected_members:
+        fail(
+            f"{archive.name} has unexpected package paths: "
+            f"{sorted(actual_members - expected_members)}"
+        )
+    symlinks = {name for name in actual_members if (root / name).is_symlink()}
+    expected_symlinks = {manifest["library"]} if target.os == "linux" else set()
+    if symlinks != expected_symlinks:
+        fail(f"{archive.name} has unexpected symlinks: {sorted(symlinks)}")
+    if target.os == "linux":
+        link_target = os.readlink(root / manifest["library"])
+        expected_target = f"{target.library}.{version_policy.soversion(version)}"
+        if link_target != expected_target:
+            fail(f"{archive.name} has invalid SONAME link: {link_target!r}")
+
+    expected_header = package.render_header(
+        read_tagged_file(repo_root, commit, manifest["include"]), version
+    )
+    if (root / manifest["include"]).read_bytes() != expected_header:
+        fail(
+            f"{archive.name} {manifest['include']} is not the rendered header "
+            f"for {version}"
+        )
+    tagged_license = read_tagged_file(repo_root, commit, manifest["license"])
+    if (root / manifest["license"]).read_bytes() != tagged_license:
+        fail(f"{archive.name} {manifest['license']} does not match the tagged source")
+    modes = {
+        name.removeprefix(f"{root_name}/"): mode
+        for name, mode in archive_modes.items() if name != root_name
+    }
+    return root, modes, inventory
 
 
 def render_notes(
     tag: ReleaseTag,
     packages: List[PackageArtifact],
     locked: dict[str, dict[str, str]],
+    reviewed_notes: str,
+    candidate_run: int | None,
+    source_commit: str,
+    source_tree: str,
 ) -> str:
     lines = [
         f"# lancedb-c {tag.name}",
@@ -317,6 +397,8 @@ def render_notes(
                 "",
             ]
         )
+    if reviewed_notes:
+        lines.extend([reviewed_notes, ""])
     lines.extend(
         [
             "## Shared-library exports",
@@ -333,6 +415,17 @@ def render_notes(
             f"| Tag type | `{tag.tag_type}` |",
             f"| Peeled commit | `{tag.commit}` |",
             f"| Package version | `{tag.version}` |",
+            f"| Source tree | `{source_tree}` |",
+        ]
+    )
+    if candidate_run is not None:
+        run_url = f"https://github.com/{EXPECTED_REPOSITORY}/actions/runs/{candidate_run}"
+        lines.extend([
+            f"| Tested integration commit | `{source_commit}` |",
+            f"| Package CI | [Run {candidate_run}]({run_url}) |",
+        ])
+    lines.extend(
+        [
             "",
             "LanceDB SDK and Lance dependencies from crates.io, as pinned in `Cargo.lock`.",
             "",
@@ -380,21 +473,26 @@ def set_github_output(path: Optional[str], values: Dict[str, str]) -> None:
 
 
 def prepare(args: argparse.Namespace) -> None:
-    tag = parse_release_tag(
-        args.tag, args.tag_object, args.tag_commit, args.head_commit
-    )
+    tag = parse_release_tag(args.tag, args.tag_object, args.tag_commit, args.head_commit)
     repo_root = Path(args.repo_root).resolve()
+    source_commit = args.source_commit or tag.commit
+    if not SHA_PATTERN.fullmatch(source_commit):
+        fail(f"invalid package source commit: {source_commit!r}")
+    tree = git_output(repo_root, "rev-parse", f"{tag.commit}^{{tree}}")
+    if git_output(repo_root, "rev-parse", f"{source_commit}^{{tree}}") != tree:
+        fail("the tested integration tree differs from the tagged release tree")
+    reviewed_notes = ""
+    if args.candidate_run is not None:
+        path = f"releases/{tag.name}.md"
+        reviewed_notes = read_tagged_file(repo_root, tag.commit, path).decode("utf-8").strip()
     lock_text = read_tagged_file(repo_root, tag.commit, "Cargo.lock").decode("utf-8")
     locked = package.locked_crates(lock_text)
-    packages = collect_artifacts(Path(args.artifacts).resolve(), repo_root, tag, locked)
 
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    for artifact in packages:
-        shutil.copyfile(artifact.archive, output / artifact.archive.name)
-        (output / artifact.checksum.name).write_bytes(
-            f"{artifact.sha256}  {artifact.archive.name}\n".encode("utf-8")
-        )
+    packages = collect_artifacts(
+        Path(args.artifacts).resolve(), output, repo_root, tag, source_commit, locked
+    )
 
     sums = "\n".join(
         f"{artifact.sha256}  {artifact.archive.name}" for artifact in packages
@@ -402,7 +500,8 @@ def prepare(args: argparse.Namespace) -> None:
     (output / "SHA256SUMS").write_bytes((sums + "\n").encode("utf-8"))
     notes_name = "release-notes.md"
     (output / notes_name).write_text(
-        render_notes(tag, packages, locked), encoding="utf-8"
+        render_notes(tag, packages, locked, reviewed_notes, args.candidate_run, source_commit, tree),
+        encoding="utf-8",
     )
 
     metadata = {
@@ -432,14 +531,6 @@ def prepare(args: argparse.Namespace) -> None:
     (output / "release-metadata.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
     )
-    set_github_output(
-        args.github_output,
-        {
-            "title": metadata["title"],
-            "prerelease": str(metadata["prerelease"]).lower(),
-            "version": metadata["version"],
-        },
-    )
     print(json.dumps(metadata, indent=2))
 
 
@@ -457,6 +548,121 @@ def run_gh(args: List[str], check: bool = True) -> subprocess.CompletedProcess:
             f"{' '.join(command)}\n{completed.stderr.strip()}"
         )
     return completed
+
+
+def github_json(endpoint: str):
+    return json.loads(run_gh(["api", endpoint]).stdout)
+
+
+def find_candidate(repository: str, pull_request: dict, tree: str) -> Candidate:
+    # The run records the reviewed head. The artifact names identify the
+    # checked integration commit and tree, including across job retries.
+    head = pull_request["head"]
+    prefix = f"lancedb-c-pr-{pull_request['number']}-{tree}-"
+    targets = {target.triple for target in release_targets()}
+    runs = github_json(
+        f"repos/{repository}/actions/workflows/packages.yml/runs"
+        f"?event=pull_request&status=success&head_sha={head['sha']}&per_page=100"
+    )
+    for run in runs["workflow_runs"]:
+        if (
+            run["path"] != ".github/workflows/packages.yml"
+            or run["event"] != "pull_request"
+            or run["conclusion"] != "success"
+            or run["head_sha"] != head["sha"]
+            or run["head_repository"]["id"] != head["repo"]["id"]
+        ):
+            continue
+        run_id = run["id"]
+        artifacts = github_json(
+            f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"
+        )
+        packages = {}
+        for artifact in artifacts["artifacts"]:
+            name = artifact["name"]
+            if artifact["expired"] or not name.startswith(prefix):
+                continue
+            commit, _, suffix = name[len(prefix):].partition("-")
+            target, _, attempt = suffix.rpartition("-")
+            if (
+                not SHA_PATTERN.fullmatch(commit)
+                or target not in targets
+                or not re.fullmatch(r"[1-9][0-9]*", attempt)
+                or int(attempt) > run["run_attempt"]
+            ):
+                continue
+            by_target = packages.setdefault(commit, {})
+            current = (int(attempt), artifact["id"])
+            if target not in by_target or current > by_target[target]:
+                by_target[target] = current
+        for commit, by_target in packages.items():
+            if set(by_target) == targets:
+                ids = tuple(by_target[target][1] for target in sorted(targets))
+                return Candidate(commit, run_id, ids)
+    fail(
+        f"PR #{pull_request['number']} has no successful package run for tree {tree} "
+        "with all five unexpired artifacts"
+    )
+
+
+def resolve_candidate(args: argparse.Namespace) -> None:
+    repository = args.repository
+    if repository != EXPECTED_REPOSITORY:
+        fail(f"release repository is {repository!r}, expected {EXPECTED_REPOSITORY!r}")
+    if version_policy.parse_tag(args.tag) is None:
+        fail(f"invalid release tag: {args.tag!r}")
+    repo_root = Path(args.repo_root)
+    head = git_output(repo_root, "rev-parse", "HEAD")
+    tag_object, commit = remote_tag_refs(args.tag, f"https://github.com/{repository}.git")
+    tag = parse_release_tag(args.tag, tag_object, commit, head)
+    git_output(repo_root, "merge-base", "--is-ancestor", head, "origin/main")
+    if not tag.prerelease:
+        if tag.tag_type != "annotated":
+            fail(f"stable release {tag.name} requires a signed annotated tag")
+        annotation = github_json(f"repos/{repository}/git/tags/{tag.tag_object}")
+        if (
+            annotation["tag"] != tag.name
+            or annotation["object"]["type"] != "commit"
+            or annotation["object"]["sha"] != commit
+            or not annotation["verification"]["verified"]
+        ):
+            fail(f"stable release {tag.name} requires a verified signature on its tag")
+
+    landed = github_json(f"repos/{repository}/git/commits/{commit}")
+    if len(landed["parents"]) != 1 or not landed["verification"]["verified"]:
+        fail("the release tag must point to a signed squash commit on main")
+    parent = landed["parents"][0]["sha"]
+    if planned_tag(repo_root, parent, commit) != tag.name:
+        fail(f"{tag.name} does not match the release notes added by {commit}")
+
+    pull_requests = github_json(f"repos/{repository}/commits/{commit}/pulls")
+    matches = [
+        pr for pr in pull_requests
+        if pr["merged_at"] and pr["merge_commit_sha"] == commit
+        and pr["base"]["ref"] == "main"
+        and pr["base"]["repo"]["full_name"] == repository
+    ]
+    if len(matches) != 1:
+        fail(f"expected one PR squash-merged into main at {commit}")
+    pull_request = matches[0]
+    tree = landed["tree"]["sha"]
+    candidate = find_candidate(repository, pull_request, tree)
+    # The integration ref can disappear after merge. GitHub still serves the
+    # exact commit by SHA, so validate the actual object and its reviewed parent.
+    git_output(repo_root, "fetch", "--no-tags", "origin", candidate.commit)
+    if git_output(repo_root, "rev-parse", f"{candidate.commit}^2") != pull_request["head"]["sha"]:
+        fail("the tested integration commit does not contain the reviewed PR head")
+    if git_output(repo_root, "rev-parse", f"{candidate.commit}^{{tree}}") != tree:
+        fail("the tested integration tree differs from the tagged release tree")
+    values = {
+        "tag-object": tag.tag_object,
+        "tag-commit": commit,
+        "source-commit": candidate.commit,
+        "run-id": str(candidate.run_id),
+        "artifact-ids": ",".join(str(asset) for asset in candidate.artifact_ids),
+    }
+    set_github_output(args.github_output, values)
+    print(f"Promote package run {candidate.run_id} for PR #{pull_request['number']} at tree {tree}")
 
 
 def view_release(tag: str, repository: str) -> Optional[dict]:
@@ -700,9 +906,20 @@ def ensure_release(
         return existing
 
     check_release_identity(existing, metadata, None)
-    if not existing.get("isDraft"):
-        fail(f"release {tag} is already published")
     return existing
+
+
+def verify_public_release(
+    release: dict, metadata: dict, expected: Dict[str, str], remote: str, release_id: int
+) -> None:
+    check_release_identity(release, metadata, release_id)
+    if release.get("isDraft"):
+        fail(f"release {metadata['tag']} was not published")
+    if release.get("isPrerelease") != metadata["prerelease"]:
+        fail(f"release {metadata['tag']} has the wrong prerelease flag")
+    check_release_assets(release, expected, True)
+    verify_remote_tag(metadata, remote)
+    print(release.get("url", ""))
 
 
 def publish(args: argparse.Namespace) -> None:
@@ -723,6 +940,9 @@ def publish(args: argparse.Namespace) -> None:
     release_id = release.get("databaseId")
     if not isinstance(release_id, int):
         fail("release has no numeric database id")
+    if not release.get("isDraft"):
+        verify_public_release(release, metadata, expected, remote, release_id)
+        return
 
     release, _ = refresh_draft(metadata, repository, expected, release_id, False)
     verify_remote_tag(metadata, remote)
@@ -779,29 +999,34 @@ def publish(args: argparse.Namespace) -> None:
     release = view_release(metadata["tag"], repository)
     if release is None:
         fail(f"release {metadata['tag']} disappeared after publication")
-    check_release_identity(release, metadata, release_id)
-    if release.get("isDraft"):
-        fail(f"release {metadata['tag']} was not published")
-    if release.get("isPrerelease") != metadata["prerelease"]:
-        fail(f"release {metadata['tag']} has the wrong prerelease flag")
-    check_release_assets(release, expected, True)
-    verify_remote_tag(metadata, remote)
-    print(release.get("url", ""))
+    verify_public_release(release, metadata, expected, remote, release_id)
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    candidate_parser = subparsers.add_parser("candidate", help="resolve PR package inputs")
+    candidate_parser.add_argument("--pr-head", required=True)
+    candidate_parser.add_argument("--repo-root", default=".")
+    candidate_parser.add_argument("--github-output", required=True)
+
+    resolve_parser = subparsers.add_parser("resolve", help="locate the tested release PR packages")
+    resolve_parser.add_argument("--tag", required=True)
+    resolve_parser.add_argument("--repository", required=True)
+    resolve_parser.add_argument("--repo-root", default=".")
+    resolve_parser.add_argument("--github-output", required=True)
+
     prepare_parser = subparsers.add_parser("prepare")
     prepare_parser.add_argument("--tag", required=True)
     prepare_parser.add_argument("--tag-object", required=True)
     prepare_parser.add_argument("--tag-commit", required=True)
     prepare_parser.add_argument("--head-commit", required=True)
+    prepare_parser.add_argument("--source-commit")
+    prepare_parser.add_argument("--candidate-run", type=int)
     prepare_parser.add_argument("--repo-root", default=".")
     prepare_parser.add_argument("--artifacts", required=True)
     prepare_parser.add_argument("--output", required=True)
-    prepare_parser.add_argument("--github-output")
 
     publish_parser = subparsers.add_parser("publish")
     publish_parser.add_argument("--metadata", required=True)
@@ -815,7 +1040,11 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
 
 def main(argv: List[str]) -> int:
     args = parse_args(argv)
-    if args.command == "prepare":
+    if args.command == "candidate":
+        candidate_inputs(args)
+    elif args.command == "resolve":
+        resolve_candidate(args)
+    elif args.command == "prepare":
         prepare(args)
     else:
         publish(args)
