@@ -41,7 +41,6 @@ converted into a ``LanceDBError``. The same rule applies to callbacks passed to
 a C++ exception or ``longjmp`` escape, and catch exceptions in the callback
 body.
 
-The completed FFI audit in #99 covers these entry points. The runtime behavior
-of work that leaves the caller's stack, and any broader recovery policy, belongs
-to the active runtime redesign (#76), not this preview. Do not rely on panic
-recovery as an error-handling strategy.
+The completed FFI audit in #99 covers these entry points. The runtime redesign
+(#76) covers work that leaves the caller's stack and any broader recovery
+policy. Do not rely on panic recovery as an error-handling strategy.

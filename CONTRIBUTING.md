@@ -202,6 +202,5 @@ The public versioning, ABI and package layout are documented in
 package publication, retry recovery and tag-immutability rules are in
 [RELEASING.md](RELEASING.md).
 
-Release publication is limited to preview tags and is driven by the
-`Shared Library Packages` workflow; do not publish a stable release as part of
-an ordinary change.
+The `Shared Library Packages` workflow publishes releases from explicitly
+dispatched SemVer tags. Stable releases require a maintainer decision.

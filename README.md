@@ -10,10 +10,10 @@ C, C++, and other languages through the C ABI. The public header includes the
 Arrow C Data and C Stream structures it needs, so a C program does not need the
 Arrow C++ library, Rust, or CMake to use a prebuilt package.
 
-> **Status:** pre-1.0 preview releases (`v0.1.0-preview.*`). The C binding has
-> its own version line, independent of the pinned `lancedb` Rust crate. Before
-> 1.0 the C ABI may change; recompile C and C++ callers against the published
-> header. See [Versioning and ABI](docs/versioning.rst).
+> The C binding has its own version line. Before 1.0, a breaking C API or ABI
+> change bumps the binding's minor version. Recompile C and C++ callers against
+> the published header when moving to a new minor version. See
+> [Versioning and ABI](docs/versioning.rst).
 
 Capabilities include embedded/local and remote/cloud connections, Arrow C Data
 Interface and Arrow IPC interchange, vector, full-text and hybrid search, scalar
