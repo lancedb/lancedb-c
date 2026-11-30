@@ -11,9 +11,8 @@ Version sources
 ---------------
 
 The release version comes from the Git tag. Tags use strict SemVer with a ``v``
-prefix, for example ``v0.1.0-preview.2``. The Cargo package version is fixed at
-``0.0.0`` because the crate is not published and a Cargo version that looks like
-an SDK version would mislead readers.
+prefix, for example ``v0.1.0`` or ``v0.1.0-preview.2``. The Cargo package
+version is fixed at ``0.0.0`` for the unpublished crate.
 
 The public header exposes:
 
@@ -85,7 +84,7 @@ declarations exactly, loads every public function, and checks that
 fails before publication.
 
 The allowlist describes the export surface of a built shared library; it does
-not add a compatibility promise. The preview ABI policy above still applies.
+not add a compatibility promise. The compatibility policy above still applies.
 Adding a public function still changes the Rust FFI and ``include/lancedb.h``
 together, and the function is not exported until it is declared in the header.
 
@@ -166,11 +165,12 @@ downstream loaders:
        in packages built from crates.io dependencies. Includes ``lancedb``,
        ``lance``, ``lance-io`` and ``lance-namespace``.
 
-The release page is the authoritative record of a published preview. It names
+The release page is the authoritative record of a published version. It names
 the tag ref object, peeled commit, pinned LanceDB and Lance crates, and every
 archive digest. See the `LanceDB C releases
 <https://github.com/lancedb/lancedb-c/releases>`_ for the current list.
 
-Tag dispatches without ``publish_release`` only build CI artifacts.
-Publication is limited to preview tags; stable releases remain a manual project
+Tag dispatches without ``publish_release`` build CI artifacts. When publication
+is enabled, a stable tag becomes the Latest release and a tag with a prerelease
+suffix becomes a GitHub prerelease. Stable releases require a maintainer
 decision. A published release is never replaced.

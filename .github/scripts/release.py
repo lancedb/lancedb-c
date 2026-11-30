@@ -10,8 +10,6 @@ and release notes, and only then exposes a draft release.
 
 The release notes record the tag ref object, peeled commit, the locked LanceDB
 and Lance crate versions and checksums, and the SHA-256 of every published archive.
-Publication is limited to preview tags. Stable releases remain under Xuanwo's
-ownership.
 """
 
 from __future__ import annotations
@@ -35,7 +33,6 @@ import package
 import version as version_policy
 
 
-STABLE_OWNER = "Xuanwo"
 EXPECTED_REPOSITORY = "lancedb/lancedb-c"
 RELEASE_TARGETS = (
     "linux-amd64",
@@ -97,11 +94,6 @@ def parse_release_tag(
         fail(f"{name} peels to {commit}, not the checked-out {head_commit}")
 
     prerelease = not version_policy.is_stable(release_version)
-    if not prerelease:
-        fail(
-            f"{name} is a stable tag; this workflow publishes preview tags only, "
-            f"while stable publication remains under {STABLE_OWNER}'s ownership"
-        )
     tag_type = "lightweight" if tag_object == commit else "annotated"
     return ReleaseTag(name, release_version, tag_object, commit, prerelease, tag_type)
 
@@ -716,17 +708,6 @@ def ensure_release(
 def publish(args: argparse.Namespace) -> None:
     metadata_path = Path(args.metadata).resolve()
     metadata = load_metadata(metadata_path)
-    try:
-        release_version = version_policy.validate_tag(metadata["tag"])
-    except ValueError as error:
-        fail(str(error))
-    if version_policy.is_stable(release_version):
-        fail(
-            f"{metadata['tag']} is a stable tag; this workflow publishes preview "
-            f"tags only, while stable publication remains under {STABLE_OWNER}'s ownership"
-        )
-    if metadata["prerelease"] != (not version_policy.is_stable(release_version)):
-        fail("release metadata prerelease flag disagrees with its tag")
 
     repository = args.repository
     if repository != EXPECTED_REPOSITORY:
@@ -792,6 +773,7 @@ def publish(args: argparse.Namespace) -> None:
             "--repo",
             repository,
             "--draft=false",
+            "--latest=false" if metadata["prerelease"] else "--latest",
         ]
     )
     release = view_release(metadata["tag"], repository)

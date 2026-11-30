@@ -121,10 +121,11 @@ class ReleaseFixture(unittest.TestCase):
         self,
         output_name: str = "release",
         tag_object: str | None = None,
+        tag: str = TAG,
     ) -> Path:
         output = self.root / output_name
         args = argparse.Namespace(
-            tag=TAG,
+            tag=tag,
             tag_object=tag_object or self.tag_object,
             tag_commit=self.commit,
             head_commit=self.commit,
@@ -165,9 +166,10 @@ class TagTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "40-character"):
             release.parse_release_tag(TAG, "not-a-sha", COMMIT, COMMIT)
 
-    def test_rejects_stable_tag(self) -> None:
-        with self.assertRaisesRegex(SystemExit, "publishes preview tags only"):
-            release.parse_release_tag("v1.0.0", TAG_OBJECT, COMMIT, COMMIT)
+    def test_accepts_stable_tag(self) -> None:
+        tag = release.parse_release_tag("v0.1.0", TAG_OBJECT, COMMIT, COMMIT)
+        self.assertEqual(tag.version, "0.1.0")
+        self.assertFalse(tag.prerelease)
 
 
 class PrepareTests(ReleaseFixture):
@@ -450,11 +452,13 @@ class RemoteTagTests(ReleaseFixture):
 class PublishTests(ReleaseFixture):
     def setUp(self) -> None:
         super().setUp()
-        self.output = self.prepare()
-        self.metadata = json.loads(
-            self.metadata_path(self.output).read_text(encoding="utf-8")
-        )
-        self.assets = release.verify_output(self.metadata, self.metadata_path(self.output))
+        self.load_prepared_output(self.prepare())
+
+    def load_prepared_output(self, output: Path) -> None:
+        self.output = output
+        metadata_path = self.metadata_path(output)
+        self.metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        self.assets = release.verify_output(self.metadata, metadata_path)
         self.digests = {asset.name: asset.sha256 for asset in self.assets}
 
     def asset_json(self, name: str, digest: str | None = None) -> dict:
@@ -464,13 +468,20 @@ class PublishTests(ReleaseFixture):
             "digest": "sha256:" + (digest or self.digests[name]),
         }
 
-    def release_json(self, assets: list | None = None, draft: bool = True) -> dict:
+    def release_json(
+        self,
+        assets: list | None = None,
+        draft: bool = True,
+        *,
+        tag: str = TAG,
+        prerelease: bool = True,
+    ) -> dict:
         return {
             "databaseId": 123,
-            "tagName": TAG,
-            "targetCommitish": TAG,
+            "tagName": tag,
+            "targetCommitish": tag,
             "isDraft": draft,
-            "isPrerelease": True,
+            "isPrerelease": prerelease,
             "assets": assets or [],
             "url": "https://example.test/release",
         }
@@ -493,9 +504,15 @@ class PublishTests(ReleaseFixture):
                 )
             if args[:2] == ["release", "create"]:
                 state["created"] = True
-                state["release"] = self.release_json()
+                state["release"] = self.release_json(
+                    tag=args[2], prerelease="--prerelease" in args
+                )
             elif args[:2] == ["release", "edit"]:
                 state["edits"].append(args)
+                if "--prerelease" in args:
+                    state["release"]["isPrerelease"] = True
+                if "--prerelease=false" in args:
+                    state["release"]["isPrerelease"] = False
                 if "--draft=false" in args:
                     state["release"]["isDraft"] = False
             elif args[:2] == ["release", "upload"]:
@@ -533,6 +550,8 @@ class PublishTests(ReleaseFixture):
 
         self.assertTrue(state["created"])
         self.assertFalse(state["release"]["isDraft"])
+        self.assertTrue(state["release"]["isPrerelease"])
+        self.assertIn("--latest=false", state["edits"][-1])
         self.assertEqual(
             {asset["name"] for asset in state["release"]["assets"]},
             {asset.name for asset in self.assets},
@@ -540,6 +559,27 @@ class PublishTests(ReleaseFixture):
         self.assertEqual(len(state["uploads"]), 1)
         self.assertNotIn("--clobber", state["uploads"][0])
         self.assertEqual(len(state["uploads"][0]) - 5, len(self.assets))
+
+    def test_publishes_stable_release_as_latest(self) -> None:
+        version = "0.1.0"
+        tag = f"v{version}"
+        git(self.repo, "tag", "-a", tag, "-m", "stable release", self.commit)
+        tag_object = git(self.repo, "rev-parse", f"refs/tags/{tag}")
+        self.add_packages(self.artifacts, self.commit, version)
+        self.load_prepared_output(self.prepare("stable", tag_object=tag_object, tag=tag))
+        self.assertEqual(self.metadata["version"], version)
+        self.assertFalse(self.metadata["prerelease"])
+        notes = (self.output / self.metadata["notes"]).read_text(encoding="utf-8")
+        self.assertNotIn("This is a preview release", notes)
+
+        state = {"release": None, "created": False, "edits": [], "uploads": []}
+        self.publish(state)
+
+        self.assertEqual(state["release"]["tagName"], tag)
+        self.assertFalse(state["release"]["isDraft"])
+        self.assertFalse(state["release"]["isPrerelease"])
+        self.assertIn("--latest", state["edits"][-1])
+        self.assertEqual(len(state["release"]["assets"]), 11)
 
     def test_reuses_an_existing_draft_with_expected_assets(self) -> None:
         state = {
@@ -682,7 +722,7 @@ class PublishTests(ReleaseFixture):
         self.assertEqual(state["edits"], [])
         self.assertEqual(state["uploads"], [])
 
-    def test_rejects_stable_metadata_even_with_true_prerelease_flag(self) -> None:
+    def test_rejects_stable_metadata_marked_prerelease(self) -> None:
         self.metadata["tag"] = "v1.0.0"
         self.metadata["version"] = "1.0.0"
         self.metadata["title"] = "lancedb-c v1.0.0"

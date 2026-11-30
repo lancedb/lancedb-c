@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish a GitHub Release for this exact preview tag after all supported packages pass
+        description: Publish a GitHub Release for this exact SemVer tag after all supported packages pass
         required: false
         default: false
         type: boolean
