@@ -122,6 +122,9 @@ class ReleaseFixture(unittest.TestCase):
         output_name: str = "release",
         tag_object: str | None = None,
         tag: str = TAG,
+        *,
+        source_commit: str | None = None,
+        candidate_run: int | None = None,
     ) -> Path:
         output = self.root / output_name
         args = argparse.Namespace(
@@ -129,10 +132,11 @@ class ReleaseFixture(unittest.TestCase):
             tag_object=tag_object or self.tag_object,
             tag_commit=self.commit,
             head_commit=self.commit,
+            source_commit=source_commit,
+            candidate_run=candidate_run,
             repo_root=str(self.repo),
             artifacts=str(self.artifacts),
             output=str(output),
-            github_output=None,
         )
         with contextlib.redirect_stdout(io.StringIO()):
             release.prepare(args)
@@ -409,6 +413,141 @@ class PrepareTests(ReleaseFixture):
         )
         with self.assertRaisesRegex(SystemExit, "SHA256SUMS is missing"):
             self.prepare()
+
+
+class PromotionTests(ReleaseFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.base = self.commit
+        notes = self.repo / "releases" / f"{TAG}.md"
+        notes.parent.mkdir()
+        notes.write_text("## Reviewed changes\n\nRelease note from the PR.\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "reviewed release inputs")
+        self.reviewed_head = git(self.repo, "rev-parse", "HEAD")
+        self.tree = git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.integration = git(
+            self.repo, "commit-tree", self.tree, "-p", self.base,
+            "-p", self.reviewed_head, "-m", "PR integration",
+        )
+        self.commit = git(self.repo, "commit-tree", self.tree, "-p", self.base, "-m", "squash")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", self.commit)
+        git(self.repo, "update-ref", "refs/pull/42/merge", self.integration)
+        git(self.repo, "remote", "add", "origin", str(self.repo))
+        git(self.repo, "tag", "-fa", TAG, self.commit, "-m", "release")
+        self.tag_object = git(self.repo, "rev-parse", f"refs/tags/{TAG}")
+        self.artifacts = self.root / "candidate"
+        self.add_packages(self.artifacts, self.integration, VERSION)
+
+    def github(self, artifacts: list[dict]):
+        repository = release.EXPECTED_REPOSITORY
+        head = {"sha": self.reviewed_head, "repo": {"id": 93}}
+        endpoints = {
+            f"git/commits/{self.commit}": {
+                "parents": [{"sha": self.base}],
+                "tree": {"sha": self.tree},
+                "verification": {"verified": True},
+            },
+            f"commits/{self.commit}/pulls": [{
+                "number": 42, "head": head, "merged_at": "2026-12-01T00:00:00Z",
+                "merge_commit_sha": self.commit,
+                "base": {"ref": "main", "repo": {"full_name": repository}},
+            }],
+            "actions/workflows/packages.yml/runs"
+            f"?event=pull_request&status=success&head_sha={self.reviewed_head}&per_page=100": {
+                "workflow_runs": [
+                    {"id": 9, "path": ".github/workflows/ci.yml"},
+                    {"id": 10, "path": ".github/workflows/packages.yml", "event": "pull_request",
+                     "head_repository": {"id": 93}, "head_sha": self.reviewed_head,
+                     "run_attempt": 2, "conclusion": "success"},
+                ],
+            },
+            "actions/runs/10/artifacts?per_page=100": {"artifacts": artifacts},
+        }
+        return lambda endpoint: endpoints[endpoint.removeprefix(f"repos/{repository}/")]
+
+    def resolve(self, artifacts: list[dict]) -> dict[str, str]:
+        git(self.repo, "checkout", "--detach", self.commit)
+        output = self.root / "resolved"
+        with mock.patch.object(release, "github_json", side_effect=self.github(artifacts)), \
+             mock.patch.object(release, "remote_tag_refs", return_value=(self.tag_object, self.commit)), \
+             contextlib.redirect_stdout(io.StringIO()):
+            release.main([
+                "resolve", "--tag", TAG, "--repository", release.EXPECTED_REPOSITORY,
+                "--repo-root", str(self.repo), "--github-output", str(output),
+            ])
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def run_artifacts(self, tree: str, commit: str) -> list[dict]:
+        artifacts = [
+            {"id": i, "name": f"lancedb-c-pr-42-{tree}-{commit}-{triple}-1", "expired": False}
+            for i, triple in enumerate(sorted(package.TARGETS), 1)
+        ]
+        artifacts.append({"id": 6, "name": artifacts[0]["name"][:-1] + "2", "expired": False})
+        return artifacts
+
+    def test_promotes_the_reviewed_integration_tree_to_the_signed_squash_identity(self) -> None:
+        git(self.repo, "checkout", "--detach", self.integration)
+        output = self.root / "staging"
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            release.main([
+                "candidate", "--pr-head", self.reviewed_head, "--repo-root", str(self.repo),
+                "--github-output", str(output),
+            ])
+        self.assertEqual(stdout.getvalue().strip(), VERSION)
+        self.assertEqual(output.read_text().splitlines(), [f"tree={self.tree}", f"commit={self.integration}"])
+
+        candidate = self.resolve(self.run_artifacts(self.tree, self.integration))
+        self.assertEqual(candidate["source-commit"], self.integration)
+        self.assertEqual(candidate["artifact-ids"], "6,2,3,4,5")
+        self.assertNotEqual(self.integration, self.commit)
+        output = self.prepare(source_commit=candidate["source-commit"], candidate_run=int(candidate["run-id"]))
+        metadata_path = self.metadata_path(output)
+        metadata = release.load_metadata(metadata_path)
+        self.assertEqual(metadata["commit"], self.commit)
+        self.assertEqual(len(release.verify_output(metadata, metadata_path)), 11)
+        notes = (output / metadata["notes"]).read_text(encoding="utf-8")
+        self.assertIn("Release note from the PR.", notes)
+        self.assertIn(f"`{self.integration}`", notes)
+
+        def payload(archive: Path) -> tuple[dict, dict]:
+            with tarfile.open(archive) as tar:
+                manifest = json.load(tar.extractfile(f"{archive.name.removesuffix('.tar.gz')}/manifest.json"))
+                entries = {}
+                for member in tar.getmembers():
+                    name = member.name.split("/", 1)[1]
+                    data = None
+                    if member.isfile() and name not in ("manifest.json", "SHA256SUMS"):
+                        data = tar.extractfile(member).read()
+                    entries[name] = (member.mode, member.type, member.linkname, data)
+                return manifest, entries
+
+        for target in release.RELEASE_TARGETS:
+            staged = self.artifacts / f"lancedb-c-{self.integration}-{target}.tar.gz"
+            final = output / f"lancedb-c-{self.commit}-{target}.tar.gz"
+            original_manifest, original_entries = payload(staged)
+            official_manifest, official_entries = payload(final)
+            self.assertEqual(original_manifest["commit"], self.integration)
+            self.assertEqual(official_manifest, original_manifest | {"commit": self.commit})
+            self.assertEqual(official_entries, original_entries)
+
+    def test_rejects_artifacts_for_a_different_tree(self) -> None:
+        artifacts = self.run_artifacts("a" * 40, self.integration)
+        with self.assertRaisesRegex(SystemExit, "no successful package run for tree"):
+            self.resolve(artifacts)
+        with self.assertRaisesRegex(SystemExit, "integration tree differs"):
+            self.prepare(source_commit=self.base)
+
+    def test_rejects_an_integration_commit_for_a_different_pr_head(self) -> None:
+        wrong_head = git(self.repo, "commit-tree", self.tree, "-p", self.base, "-m", "unreviewed head")
+        unrelated = git(
+            self.repo, "commit-tree", self.tree, "-p", self.base, "-p", wrong_head,
+            "-m", "different integration commit with the same tree",
+        )
+        git(self.repo, "update-ref", "refs/pull/99/merge", unrelated)
+        with self.assertRaisesRegex(SystemExit, "does not contain the reviewed PR head"):
+            self.resolve(self.run_artifacts(self.tree, unrelated))
 
 
 class RemoteTagTests(ReleaseFixture):
@@ -710,14 +849,28 @@ class PublishTests(ReleaseFixture):
             self.publish(state)
         self.assertFalse(state["created"])
 
-    def test_rejects_existing_published_release(self) -> None:
+    def test_rechecks_a_completed_publication_without_writing(self) -> None:
+        state = {
+            "release": self.release_json(
+                [self.asset_json(asset.name) for asset in self.assets], draft=False
+            ),
+            "created": False,
+            "edits": [],
+            "uploads": [],
+        }
+        self.publish(state)
+        self.assertFalse(state["created"])
+        self.assertEqual(state["edits"], [])
+        self.assertEqual(state["uploads"], [])
+
+    def test_rejects_a_different_publication_without_writing(self) -> None:
         state = {
             "release": self.release_json(draft=False),
             "created": False,
             "edits": [],
             "uploads": [],
         }
-        with self.assertRaisesRegex(SystemExit, "already published"):
+        with self.assertRaisesRegex(SystemExit, "missing prepared assets"):
             self.publish(state)
         self.assertEqual(state["edits"], [])
         self.assertEqual(state["uploads"], [])

@@ -563,12 +563,6 @@ class TargetPolicyTests(unittest.TestCase):
         )
         self.assertEqual(matrix_targets, set(package.TARGETS))
 
-    def test_package_workflow_runs_for_dispatch_only(self) -> None:
-        workflow = self.workflow()
-        self.assertNotIn("pull_request:", workflow)
-        self.assertNotIn("push:", workflow)
-        self.assertIn("workflow_dispatch:", workflow)
-
     def test_intel_macos_is_not_a_supported_target(self) -> None:
         with self.assertRaises(SystemExit):
             package.target_for("x86_64-apple-darwin")

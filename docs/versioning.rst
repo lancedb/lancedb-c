@@ -170,7 +170,9 @@ the tag ref object, peeled commit, pinned LanceDB and Lance crates, and every
 archive digest. See the `LanceDB C releases
 <https://github.com/lancedb/lancedb-c/releases>`_ for the current list.
 
-Tag dispatches without ``publish_release`` build CI artifacts. When publication
-is enabled, a stable tag becomes the Latest release and a tag with a prerelease
-suffix becomes a GitHub prerelease. Stable releases require a maintainer
-decision. A published release is never replaced.
+The release PR tests the final version before the tag exists. After merge, the
+workflow binds the verified archives to the tag's peeled commit. The release
+notes link the tested integration commit and package CI run. A stable tag
+becomes the Latest release and a tag with a prerelease suffix becomes a GitHub
+prerelease. Stable releases require a maintainer decision. Published releases
+are immutable under the release workflow.

@@ -221,8 +221,9 @@ def write_deterministic_tar(
                         info.mode = file_modes[relative]
                         tar.addfile(info)
                     elif path.is_dir():
-                        # Do not take directory modes from the caller's umask.
-                        info.mode = 0o755
+                        # Preserve staged modes during promotion. New packages
+                        # use a fixed mode independent of the caller's umask.
+                        info.mode = file_modes.get(relative, 0o755)
                         tar.addfile(info)
                     else:
                         if relative not in file_modes:
@@ -232,11 +233,15 @@ def write_deterministic_tar(
                             tar.addfile(info, file)
 
 
-def extract_tar(archive: Path, destination: Path) -> None:
+def extract_tar(archive: Path, destination: Path) -> dict[str, int]:
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
+    modes = {}
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar.getmembers():
+            if member.name in modes:
+                raise SystemExit(f"duplicate archive member: {member.name}")
+            modes[member.name] = member.mode
             target = (destination / member.name).resolve()
             if target != destination and destination not in target.parents:
                 raise SystemExit(f"archive member escapes destination: {member.name}")
@@ -265,6 +270,7 @@ def extract_tar(archive: Path, destination: Path) -> None:
                 target.chmod(member.mode & 0o777)
             else:
                 raise SystemExit(f"unsupported archive member: {member.name}")
+    return modes
 
 
 def locked_crates(lock_text: str) -> dict[str, dict[str, str]]:
@@ -606,15 +612,21 @@ def build_and_run_consumer(
     source: Path,
     work_dir: Path,
     version: str,
+    *,
+    c17: bool = False,
 ) -> None:
     if not source.is_file():
         raise SystemExit(f"missing consumer source: {source}")
-    uri = work_dir / "database"
+    name = "c17-consumer" if c17 else "package-consumer"
+    uri = work_dir / f"{name}-db"
+    arguments = [str(uri)] if c17 else [str(uri), version]
     if target.os in ("linux", "darwin"):
-        executable = work_dir / "package-consumer"
+        executable = work_dir / name
+        compiler = os.environ.get("CC", "cc") if c17 else os.environ.get("CXX", "c++")
+        language_flags = ["-std=c17", "-Werror", "-pedantic"] if c17 else ["-std=c++17"]
         command = [
-            os.environ.get("CXX", "c++"),
-            "-std=c++17",
+            compiler,
+            *language_flags,
             "-O2",
             "-Wall",
             "-Wextra",
@@ -632,19 +644,21 @@ def build_and_run_consumer(
             if str(package_root / "lib") not in consumer_ldd:
                 raise SystemExit("the consumer does not resolve liblancedb from the package")
         run(
-            [str(executable), str(uri), version],
+            [str(executable), *arguments],
             env=consumer_environment(target, package_root),
         )
     else:
-        executable = work_dir / "package-consumer.exe"
+        executable = work_dir / f"{name}.exe"
+        language_flags = ["/std:c17", "/TC", "/WX"] if c17 else ["/std:c++17", "/EHsc"]
+        object_file = work_dir / f"{name}.obj"
         command = [
             "cl",
             "/nologo",
-            "/std:c++17",
-            "/EHsc",
+            *language_flags,
             "/W4",
             f"/I{package_root / 'include'}",
             str(source),
+            f"/Fo{object_file}",
             f"/Fe:{executable}",
             "/link",
             f"/LIBPATH:{package_root / 'lib'}",
@@ -653,7 +667,7 @@ def build_and_run_consumer(
         run(command)
         env = os.environ.copy()
         env["PATH"] = f"{package_root / 'lib'}{os.pathsep}{env.get('PATH', '')}"
-        run([str(executable), str(uri), version], env=env)
+        run([str(executable), *arguments], env=env)
 
 
 def verify_archive_checksum(archive: Path, checksum_file: Path) -> str:
@@ -752,6 +766,10 @@ def verify_package(args: argparse.Namespace) -> None:
             consumer_source = repo_root / consumer_source
         build_and_run_consumer(
             target, package_root, consumer_source.resolve(), work_dir, manifest["version"]
+        )
+        build_and_run_consumer(
+            target, package_root, repo_root / "tests/c17_consumer.c", work_dir,
+            manifest["version"], c17=True,
         )
 
     print(f"package verification OK: target={target.name}")

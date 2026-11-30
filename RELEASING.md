@@ -17,12 +17,12 @@ and its Lance dependencies. See [CONTRIBUTING.md](CONTRIBUTING.md#updating-the-r
 for the dependency update steps.
 
 Tags use strict SemVer with a `v` prefix, for example `v0.1.0` for a stable
-release and `v0.1.0-preview.2` for a preview. A tag dispatch uses the explicitly
-selected tag. If several valid tags point at a local build's commit, use the
-last stable tag in Git's version sort. If every tag is a prerelease, use the
-last prerelease. `v0.0.0-dev` is
-reserved for the untagged fallback, and untagged or pull-request builds report
-`0.0.0-dev`.
+release and `v0.1.0-preview.2` for a preview. The release PR selects that
+version for package CI by adding `releases/<tag>.md`.
+
+For a local build with several valid tags at HEAD, use the last stable tag in
+Git's version sort, or the last prerelease if there is no stable tag.
+`v0.0.0-dev` is reserved for the fallback used by untagged builds.
 
 CMake renders the installed header with the resolved version, and the package
 builder renders the same block for release archives. The checked-in
@@ -34,12 +34,10 @@ CMake configure step after changing it.
 
 ## Package contract
 
-The `Shared Library Packages` workflow builds and tests five native targets.
-It runs only for explicit dispatches on a branch or tag; pull requests run the
-fast packaging and release fixture checks through `CI`. A dispatch on a branch
-builds and verifies the packages without publishing. A dispatch on a tag with
-`publish_release` enabled publishes the GitHub Release after all five packages
-pass.
+The `Shared Library Packages` workflow builds and verifies five native
+archives on the integration commit of the release PR. Each package job checks
+its ABI and runtime dependencies and compiles and runs a C17 and a C++
+consumer from the unpacked archive.
 
 | Target | Runner | Package |
 | --- | --- | --- |
@@ -83,42 +81,43 @@ belong to a source install or to a package that explicitly contains them.
 
 ## Cutting a release
 
-1. Run `Shared Library Packages` on the candidate branch with
-   `publish_release=false` and check that all five native consumers pass.
-   Before tagging, confirm the candidate changes are on the intended branch
-   and CI is green on the exact release commit.
-2. Tag the verified package commit. Use a signed annotated tag for a stable
-   release.
-3. Push the tag. The push does not start a workflow.
-4. Dispatch `Shared Library Packages` on the exact tag. Without
-   `publish_release`, this builds and verifies the five packages and uploads
-   them as CI artifacts. With `publish_release` enabled, it also publishes the
-   GitHub Release.
+Open one release PR with the final source, dependency pins and lockfile, and
+add `releases/<tag>.md` with the release notes. The file name selects the
+version used for the library, installed header and package manifest. The
+package jobs build and test the final version in that PR. Use **Re-run failed
+jobs** to retry any failed target.
 
-The workflow fetches the tag and requires the tag's peeled commit to match the
-checked-out commit, then uses the tag version for the build, manifest, installed
-header and consumer verification. That is a tag/checkout consistency check, not
-a branch or release-commit check: a tag on a parent commit or another branch
-still points at the commit that the tag dispatch checks out. Keep the manual
-branch and commit checks in steps 1-2; the workflow does not verify release
-intent. Each package job builds the target library, creates the package, and
-verifies the archive with a real consumer before uploading it.
+Review the release notes and merge the PR after the package jobs and the
+applicable repository checks pass. The PR artifacts are retained for 30 days.
+An authorized maintainer publishes by signing a tag on the exact squash
+commit and pushing the new tag:
 
-After all five package jobs pass, the publish job re-verifies every archive,
-manifest and checksum against the exact tag, creates a draft release, uploads
-the five archives, their `.sha256` files and the combined `SHA256SUMS`, and only
-then publishes the release. The workflow marks a stable tag as Latest and a
-tag with a prerelease suffix as a GitHub prerelease. A dispatch without
-`publish_release` only produces CI artifacts.
+```bash
+pr=<release-pr-number>
+tag=<release-tag>
+git fetch origin main
+commit=$(gh pr view "$pr" --repo lancedb/lancedb-c --json mergeCommit --jq '.mergeCommit.oid')
+git tag -s "$tag" "$commit" -m "lancedb-c $tag"
+git push origin "refs/tags/$tag"
+```
+
+The tag push starts publication. The workflow locates the passing package run
+for the merged PR and verifies that its integration commit contains the
+reviewed head and has the exact tree of the signed squash. It binds the
+archive name and manifest to the tag's peeled commit while preserving the
+verified header and library bytes, archive modes and Linux SONAME links.
+It verifies and saves the finalized assets before uploading them to a draft.
+Once all eleven assets match, publication makes a stable release Latest and
+marks a preview as a GitHub prerelease.
 
 ## Publication behavior and retries
 
-A retry reuses an existing draft. The workflow verifies the draft tag and
-identity, checks every existing asset's digest, and uploads only the missing
-assets. Dispatching the same tag while a run is active queues the new run
-instead of cancelling the package uploads or publication in progress. A
-published release is never replaced. If the draft has already become
-public, stop rather than editing or replacing it.
+Re-run only the failed jobs in the tag-push run. A publication retry reuses
+the finalized assets from the prepare job. An existing draft keeps every
+asset whose digest matches and receives only the missing assets. If the
+release became public before a retry, the workflow reads back its exact tag,
+asset digests and prerelease state without editing the release. Runs for the
+same tag are serialized.
 
 If an upload is interrupted after GitHub creates an empty `starter` asset, the
 workflow fails closed and names the placeholder. Inspect the exact draft:
@@ -134,8 +133,7 @@ remove only that asset from the draft:
 gh release delete-asset <tag> <name> --yes
 ```
 
-Keep every other draft asset and re-dispatch the same exact tag. The retry
-uploads only what is missing; do not delete and recreate the tag or release.
+Keep every other draft asset and re-run the failed publication job.
 
 ## Tag immutability
 
@@ -149,23 +147,9 @@ publication. Publish a new version to correct a release.
 
 ## Release notes and evidence
 
-The generated release notes record the tag ref object, peeled commit, the
-locked crates.io SDK and Lance versions and crate SHA-256 checksums, and the
-SHA-256 of every archive. The publication job checks each package
-manifest's `rustDependencies` against the `Cargo.lock` at the release commit.
-Keep the generated provenance and shared-library export statement when adding
-caller notes.
-Earlier preview packages also exposed incidental symbols from statically linked
-dependencies (CRC, BLAKE3 and AWS-LC jitterentropy). Those symbols were never
-part of the C API. Document any changes to the public C declarations.
-
-Before dispatch, run the local fixture checks:
-
-```bash
-python3 .github/scripts/test_package.py
-python3 .github/scripts/test_release.py
-```
-
-These checks validate package layout, checksums, version resolution, tag
-verification, draft reuse, partial retry, starter-asset recovery, and stable
-and prerelease publication without building the Rust library.
+The release page includes the notes from the PR, the reviewed source tree and
+package run, and the signed tag's ref object and peeled commit. It also records
+the locked crates.io SDK and Lance versions and crate SHA-256 checksums and the
+SHA-256 of every published archive. The publication workflow checks each
+package manifest's `rustDependencies` against `Cargo.lock` at the release
+commit. Document changes to the public C declarations in the release notes.
