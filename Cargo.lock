@@ -4653,9 +4653,9 @@ dependencies = [
 
 [[package]]
 name = "lancedb"
-version = "0.42.0"
+version = "0.42.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ef26f3c518c3ccf8f9a43483a9aee8e3091e6113c19ef90a29d969ce1c375b8"
+checksum = "b058a057ef593400d148bdb99cd2113db2dd659234434938ad198924fe22a41d"
 dependencies = [
  "ahash",
  "arrow",
@@ -4686,6 +4686,7 @@ dependencies = [
  "futures",
  "half",
  "http 1.4.2",
+ "hyper",
  "lance",
  "lance-arrow",
  "lance-core",
