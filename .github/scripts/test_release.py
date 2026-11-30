@@ -30,46 +30,24 @@ VERSION = "0.1.0-preview.1"
 TAG = f"v{VERSION}"
 TAG_OBJECT = "a" * 40
 COMMIT = "b" * 40
-LANCEDB_REVISION = "fdc8041b2a24c86fc25ec36470986afc40d817aa"
-LANCE_REVISION = "0ea718506941b3e4c8dd0aee279a8ea1b7c7b076"
+CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
+LOCKED_CRATES = {
+    "lancedb": ("0.42.0", "a" * 64),
+    "lance": ("15.0.0", "b" * 64),
+    "lance-io": ("15.0.0", "c" * 64),
+    "lance-namespace": ("15.0.0", "d" * 64),
+}
 
 
 def cargo_lock() -> str:
-    def block(name: str, version: str, source: str) -> str:
-        return (
-            "[[package]]\n"
-            f'name = "{name}"\n'
-            f'version = "{version}"\n'
-            f'source = "{source}"\n'
-            'dependencies = [\n "arrow",\n]\n\n'
-        )
-
-    return (
-        block(
-            "lancedb",
-            "0.42.0-beta.38",
-            "git+https://github.com/lancedb/lancedb?tag=v0.42.0-beta.38#"
-            + LANCEDB_REVISION,
-        )
-        + block(
-            "lance",
-            "16.0.0-beta.5",
-            "git+https://github.com/lance-format/lance.git?tag=v16.0.0-beta.5#"
-            + LANCE_REVISION,
-        )
-        + block(
-            "lance-io",
-            "16.0.0-beta.5",
-            "git+https://github.com/lance-format/lance.git?tag=v16.0.0-beta.5#"
-            + LANCE_REVISION,
-        )
-        + block(
-            "lance-namespace",
-            "16.0.0-beta.5",
-            "git+https://github.com/lance-format/lance.git?tag=v16.0.0-beta.5#"
-            + LANCE_REVISION,
-        )
-        + block("arrow", "59.2.0", "registry+https://github.com/rust-lang/crates.io-index")
+    return "".join(
+        "[[package]]\n"
+        f'name = "{name}"\n'
+        f'version = "{version}"\n'
+        f'source = "{CRATES_IO_SOURCE}"\n'
+        f'checksum = "{checksum}"\n'
+        'dependencies = [\n "arrow",\n]\n\n'
+        for name, (version, checksum) in LOCKED_CRATES.items()
     )
 
 
@@ -226,8 +204,21 @@ class PrepareTests(ReleaseFixture):
         self.assertIn(self.tag_object, notes)
         self.assertIn("annotated", notes)
         self.assertIn(self.commit, notes)
-        self.assertIn(LANCEDB_REVISION, notes)
-        self.assertIn(LANCE_REVISION, notes)
+        self.assertIn("from crates.io", notes)
+        for name, (version, checksum) in LOCKED_CRATES.items():
+            self.assertIn(f"| `{name}` | `{version}` | `{checksum}` |", notes)
+
+        archive = archives[0]
+        root_name = archive.name.removesuffix(".tar.gz")
+        with tarfile.open(archive) as tar:
+            manifest = json.load(tar.extractfile(f"{root_name}/manifest.json"))
+        self.assertEqual(
+            manifest["rustDependencies"],
+            {
+                name: {"version": version, "source": CRATES_IO_SOURCE, "checksum": checksum}
+                for name, (version, checksum) in LOCKED_CRATES.items()
+            },
+        )
         self.assertIn("preview release", notes)
         self.assertIn("only functions declared in `include/lancedb.h`", notes)
         self.assertIn("AWS-LC jitterentropy", notes)
@@ -297,12 +288,25 @@ class PrepareTests(ReleaseFixture):
             text=True,
         )
 
-    def test_reads_the_public_header_from_the_tagged_commit(self) -> None:
+    def test_reads_package_sources_from_the_tagged_commit(self) -> None:
         (self.repo / "include" / "lancedb.h").write_text(
             "dirty working tree\n", encoding="utf-8"
         )
+        (self.repo / "Cargo.lock").write_text("dirty working tree\n", encoding="utf-8")
         output = self.prepare()
         self.assertTrue((output / "release-metadata.json").is_file())
+
+    def test_rejects_package_from_a_different_crate_checksum(self) -> None:
+        old_checksum = LOCKED_CRATES["lancedb"][1]
+        different_checksum = "e" * 64
+        (self.repo / "Cargo.lock").write_text(
+            cargo_lock().replace(old_checksum, different_checksum), encoding="utf-8"
+        )
+        self.add_packages(self.artifacts, self.commit, VERSION)
+        with self.assertRaisesRegex(SystemExit, "manifest mismatch") as result:
+            self.prepare()
+        self.assertIn(different_checksum, str(result.exception))
+        self.assertIn(old_checksum, str(result.exception))
 
     def test_rejects_package_header_not_rendered_for_tag(self) -> None:
         target = package.target_for(release.RELEASE_TARGETS[0])
@@ -719,6 +723,7 @@ class LineEndingTests(unittest.TestCase):
                 repo_root / "include" / "lancedb.h", source / "include" / "lancedb.h"
             )
             shutil.copyfile(repo_root / ".gitattributes", source / ".gitattributes")
+            (source / "Cargo.lock").write_text(cargo_lock(), encoding="utf-8")
             subprocess.run(["git", "init", "-q", str(source)], check=True)
             git(source, "config", "user.email", "test@example.com")
             git(source, "config", "user.name", "Test")

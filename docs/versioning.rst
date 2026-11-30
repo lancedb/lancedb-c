@@ -3,8 +3,9 @@ Versioning and ABI
 
 The C binding has its own release line. That line is independent of the
 ``lancedb`` Rust SDK version it pins, and independent of the Cargo package
-version in ``Cargo.toml``. A release names the SDK revision it bundles in its
-release notes.
+version in ``Cargo.toml``. The binding pins the newest stable ``lancedb`` crate
+from crates.io with an exact version. Release notes identify the locked SDK
+and Lance crate versions and checksums.
 
 Version sources
 ---------------
@@ -159,9 +160,14 @@ downstream loaders:
      - Package-relative import library, or ``null`` when not needed
    * - ``license``
      - Package-relative license path
+   * - ``rustDependencies``
+     - Map from crate name to locked ``version``, Cargo registry ``source``,
+       and ``checksum`` (SHA-256 of the published crate archive). Present
+       in packages built from crates.io dependencies. Includes ``lancedb``,
+       ``lance``, ``lance-io`` and ``lance-namespace``.
 
 The release page is the authoritative record of a published preview. It names
-the tag ref object, peeled commit, pinned LanceDB and Lance revisions, and every
+the tag ref object, peeled commit, pinned LanceDB and Lance crates, and every
 archive digest. See the `LanceDB C releases
 <https://github.com/lancedb/lancedb-c/releases>`_ for the current list.
 

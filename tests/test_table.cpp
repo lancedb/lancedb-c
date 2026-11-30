@@ -2125,6 +2125,35 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Table Merge Insert with result", "[tab
     REQUIRE(lancedb_table_version(table) == 2);
   }
 
+  SECTION("A version-pinned handle rejects the merge without changing the head") {
+    REQUIRE(lancedb_table_checkout(table, 1, &error_message) == LANCEDB_SUCCESS);
+    REQUIRE(error_message == nullptr);
+    REQUIRE(lancedb_table_version(table) == 1);
+    REQUIRE(lancedb_table_count_rows(table) == 0);
+
+    auto reader = create_reader_from_batch(create_test_record_batch(1, row_num));
+    REQUIRE(reader != nullptr);
+    LanceDBMergeInsertOptions options = {};
+    options.when_not_matched_insert_all = 1;
+    options.use_index = -1;
+    options.timeout_ms = -1;
+    LanceDBMergeInsertResult result = {};
+
+    const auto merge_error = lancedb_table_merge_insert_with_result(
+        table, reader, on_columns, 1, &options, &result, &error_message);
+    REQUIRE(merge_error == LANCEDB_INVALID_INPUT);
+    REQUIRE(error_message != nullptr);
+    REQUIRE(std::string(error_message).find("specific version is checked out") != std::string::npos);
+    lancedb_free_string(error_message);
+    error_message = nullptr;
+    REQUIRE(lancedb_table_version(table) == 1);
+
+    REQUIRE(lancedb_table_checkout_latest(table, &error_message) == LANCEDB_SUCCESS);
+    REQUIRE(error_message == nullptr);
+    REQUIRE(lancedb_table_version(table) == 2);
+    REQUIRE(lancedb_table_count_rows(table) == row_num);
+  }
+
   SECTION("Rejects a missing result pointer and still consumes the reader") {
     auto bytes = write_ipc_file(schema, {create_test_record_batch(1, 0)});
     auto reader = create_reader_from_ipc_file(bytes);

@@ -11,6 +11,11 @@ The C binding has its own release line, independent of the Cargo package and
 the pinned `lancedb` SDK. The Cargo package version is fixed at `0.0.0`; the
 release version comes from the Git tag.
 
+Release against the newest stable `lancedb` crate on crates.io. Pin the exact
+SDK version in `Cargo.toml` and commit the resolved `Cargo.lock` with that SDK
+and its Lance dependencies. See [CONTRIBUTING.md](CONTRIBUTING.md#updating-the-rust-sdk)
+for the dependency update steps.
+
 Tags use strict SemVer with a `v` prefix, for example
 `v0.1.0-preview.2`. A tag dispatch uses the explicitly selected tag. For a local
 build, if several valid tags point at the same commit, the last stable tag in
@@ -77,7 +82,10 @@ belong to a source install or to a package that explicitly contains them.
 
 ## Cutting a preview release
 
-1. Confirm the exact commit is on the intended branch and CI is green.
+1. Run `Shared Library Packages` on the candidate branch with
+   `publish_release=false` and check that all five native consumers pass.
+   Before tagging, confirm the candidate changes are on the intended branch
+   and CI is green on the exact release commit.
 2. Create an annotated or lightweight tag such as `v0.1.0-preview.3` on that
    commit. Do not tag a parent, another branch, or a commit that is not the
    package head.
@@ -141,8 +149,10 @@ rewriting history.
 
 ## Release notes and evidence
 
-The generated release notes record the tag ref object, peeled commit, pinned
-LanceDB SDK and Lance revisions, and the SHA-256 of every archive. Keep the
+The generated release notes record the tag ref object, peeled commit, the
+locked crates.io SDK and Lance versions and crate SHA-256 checksums, and the
+SHA-256 of every archive. The publication job checks each package
+manifest's `rustDependencies` against the `Cargo.lock` at the release commit. Keep the
 preview ABI note and the shared-library export-surface statement in the notes.
 Earlier preview packages also exposed incidental symbols from statically linked
 dependencies (CRC, BLAKE3 and AWS-LC jitterentropy). Those symbols were never

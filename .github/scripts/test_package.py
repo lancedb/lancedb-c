@@ -98,6 +98,8 @@ class PackageFixture(unittest.TestCase):
         (self.repo / "include" / "lancedb.h").write_text(
             package.HEADER_VERSION_DEFAULT + "\n", encoding="utf-8"
         )
+        lock_file = Path(__file__).resolve().parents[2] / "Cargo.lock"
+        shutil.copyfile(lock_file, self.repo / "Cargo.lock")
         self.library_dir = self.root / "library"
         self.library_dir.mkdir()
         (self.library_dir / "liblancedb.so").write_bytes(b"fake shared library")

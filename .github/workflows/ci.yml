@@ -333,18 +333,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Enable long paths for Cargo git checkouts
-        shell: pwsh
-        run: git config --global core.longpaths true
-
-      # The locked Lance v16.0.0-beta.5 fixture contains a 188-character
-      # relative test-data path. C:\c keeps Cargo's git checkout under MAX_PATH.
-      - name: Use short Cargo home on Windows
-        shell: bash
-        run: |
-          mkdir -p /c/c
-          echo 'CARGO_HOME=C:\c' >> "$GITHUB_ENV"
-
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
 
