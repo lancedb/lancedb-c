@@ -15,7 +15,7 @@ The package layout is the contract the later pure-Go loader consumes:
       SHA256SUMS
 
 `target` uses the Go toolchain's GOOS-GOARCH names. The manifest records the
-Git-tag-derived binding version, commit and packaged files.
+Git-tag-derived binding version, commit, locked Rust crates and packaged files.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ import tempfile
 from pathlib import Path
 
 from check_exports import verify_library
-from version import DEV_VERSION, parse_resolved, resolve_version, soversion
+from version import DEV_VERSION, is_stable, parse_resolved, resolve_version, soversion
 
 
 SCHEMA_VERSION = 1
@@ -48,6 +48,12 @@ HEADER_VERSION_DEFAULT = (
     '#define LANCEDB_VERSION_STRING "0.0.0-dev"'
 )
 _HEADER_VERSION_CORE = re.compile(r"^([0-9]+)[.]([0-9]+)[.]([0-9]+)")
+CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
+_LANCE_CRATES = ("lance", "lance-io", "lance-namespace")
+_SDK_CRATES = ("lancedb", *_LANCE_CRATES)
+_PACKAGE_SECTION = re.compile(r"^\[\[package\]\]\s*$", re.MULTILINE)
+_PACKAGE_FIELD = re.compile(r"^(name|version|source|checksum) = (.+)$")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -261,7 +267,47 @@ def extract_tar(archive: Path, destination: Path) -> None:
                 raise SystemExit(f"unsupported archive member: {member.name}")
 
 
-def package_manifest(target: Target, commit: str, version: str) -> dict:
+def locked_crates(lock_text: str) -> dict[str, dict[str, str]]:
+    """Read the SDK and shared Lance types from Cargo's generated lockfile."""
+    crates = {}
+    for block in _PACKAGE_SECTION.split(lock_text)[1:]:
+        fields = {}
+        for line in block.splitlines():
+            match = _PACKAGE_FIELD.match(line)
+            if match:
+                try:
+                    fields[match.group(1)] = json.loads(match.group(2))
+                except json.JSONDecodeError:
+                    raise SystemExit(f"invalid Cargo.lock field: {line!r}")
+        name = fields.get("name")
+        if name not in _SDK_CRATES:
+            continue
+        if name in crates:
+            raise SystemExit(f"Cargo.lock has more than one {name} package")
+        if fields.get("source") != CRATES_IO_SOURCE:
+            raise SystemExit(f"Cargo.lock package {name} must come from crates.io")
+        if not _SHA256.fullmatch(fields.get("checksum", "")):
+            raise SystemExit(f"Cargo.lock package {name} has no valid registry checksum")
+        try:
+            parse_resolved(fields.get("version", ""))
+        except ValueError as error:
+            raise SystemExit(f"invalid Cargo.lock version for {name}: {error}") from error
+        crates[name] = {key: fields[key] for key in ("version", "source", "checksum")}
+
+    missing = set(_SDK_CRATES) - crates.keys()
+    if missing:
+        raise SystemExit(f"Cargo.lock is missing: {', '.join(sorted(missing))}")
+    if not is_stable(crates["lancedb"]["version"]):
+        raise SystemExit("Cargo.lock must pin a stable lancedb version")
+    lance_versions = {crates[name]["version"] for name in _LANCE_CRATES}
+    if len(lance_versions) != 1:
+        raise SystemExit(f"Lance packages have different versions: {sorted(lance_versions)}")
+    return {name: crates[name] for name in _SDK_CRATES}
+
+
+def package_manifest(
+    target: Target, commit: str, version: str, rust_dependencies: dict[str, dict[str, str]]
+) -> dict:
     return {
         "schemaVersion": SCHEMA_VERSION,
         "name": PACKAGE_NAME,
@@ -273,6 +319,7 @@ def package_manifest(target: Target, commit: str, version: str) -> dict:
         "include": "include/lancedb.h",
         "importLibrary": f"lib/{target.import_library}" if target.import_library else None,
         "license": "LICENSE",
+        "rustDependencies": rust_dependencies,
     }
 
 
@@ -293,8 +340,10 @@ def create_package(args: argparse.Namespace) -> None:
         if not library.is_file():
             raise SystemExit(f"missing build output: {library}")
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     version = package_version(repo_root)
+    locked = locked_crates((repo_root / "Cargo.lock").read_text(encoding="utf-8"))
+    manifest = package_manifest(target, args.commit, version, locked)
+    output_dir.mkdir(parents=True, exist_ok=True)
     package_root_name = f"{PACKAGE_NAME}-{args.commit}-{target.name}"
     with tempfile.TemporaryDirectory(prefix="lancedb-c-package-") as temp:
         package_root = Path(temp) / package_root_name
@@ -318,7 +367,6 @@ def create_package(args: argparse.Namespace) -> None:
                 0o644,
             )
 
-        manifest = package_manifest(target, args.commit, version)
         write_lf(package_root / "manifest.json", json.dumps(manifest, indent=2) + "\n")
 
         checksummed_files = [
@@ -645,7 +693,8 @@ def verify_package(args: argparse.Namespace) -> None:
         if not manifest_path.is_file():
             raise SystemExit("package has no manifest.json")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        expected = package_manifest(target, args.commit, package_version(repo_root))
+        locked = locked_crates((repo_root / "Cargo.lock").read_text(encoding="utf-8"))
+        expected = package_manifest(target, args.commit, package_version(repo_root), locked)
         if manifest != expected:
             raise SystemExit(f"manifest mismatch:\n{json.dumps(manifest, indent=2)}\n!=\n{json.dumps(expected, indent=2)}")
 

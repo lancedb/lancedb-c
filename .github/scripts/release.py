@@ -9,8 +9,9 @@ their contents against the exact tag, writes the combined checksum inventory
 and release notes, and only then exposes a draft release.
 
 The release notes record the tag ref object, peeled commit, the locked LanceDB
-and Lance revisions, and the SHA-256 of every published archive. Publication is
-limited to preview tags; stable releases remain under Xuanwo's ownership.
+and Lance crate versions and checksums, and the SHA-256 of every published archive.
+Publication is limited to preview tags. Stable releases remain under Xuanwo's
+ownership.
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.parse
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -45,8 +45,6 @@ RELEASE_TARGETS = (
     "windows-arm64",
 )
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
-PACKAGE_SECTION = re.compile(r"^\[\[package\]\]\s*$", re.MULTILINE)
-PACKAGE_FIELD = re.compile(r"^(name|version|source) = (.+)$")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -57,14 +55,6 @@ class ReleaseTag:
     commit: str
     prerelease: bool
     tag_type: str
-
-
-@dataclasses.dataclass(frozen=True)
-class LockedPackage:
-    name: str
-    version: str
-    revision: str
-    tag: Optional[str]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -175,58 +165,6 @@ def verify_remote_tag(metadata: dict, remote: str) -> None:
         )
 
 
-def read_locked_packages(repo_root: Path) -> Dict[str, LockedPackage]:
-    lock_file = repo_root / "Cargo.lock"
-    if not lock_file.is_file():
-        fail(f"missing {lock_file}")
-    text = lock_file.read_text(encoding="utf-8")
-    blocks = PACKAGE_SECTION.split(text)[1:]
-    locked: Dict[str, LockedPackage] = {}
-    for block in blocks:
-        fields: Dict[str, str] = {}
-        for line in block.splitlines():
-            match = PACKAGE_FIELD.match(line)
-            if match:
-                try:
-                    fields[match.group(1)] = json.loads(match.group(2))
-                except json.JSONDecodeError:
-                    fail(f"invalid Cargo.lock field: {line!r}")
-        name = fields.get("name")
-        if not name:
-            continue
-        if name in ("lancedb", "lance", "lance-io", "lance-namespace"):
-            if name in locked:
-                fail(f"Cargo.lock has more than one {name} package")
-            locked[name] = locked_package(fields)
-    missing = {"lancedb", "lance", "lance-io", "lance-namespace"} - locked.keys()
-    if missing:
-        fail(f"Cargo.lock is missing: {', '.join(sorted(missing))}")
-    lance_revisions = {
-        locked[name].revision
-        for name in ("lance", "lance-io", "lance-namespace")
-    }
-    if len(lance_revisions) != 1:
-        fail(f"Lance packages have different revisions: {sorted(lance_revisions)}")
-    return locked
-
-
-def locked_package(fields: Dict[str, str]) -> LockedPackage:
-    name = fields["name"]
-    version = fields.get("version")
-    source = fields.get("source", "")
-    if not version:
-        fail(f"Cargo.lock package {name} has no version")
-    if not source.startswith("git+"):
-        fail(f"Cargo.lock package {name} is not pinned to a git source")
-    parsed = urllib.parse.urlsplit(source[4:])
-    revision = parsed.fragment
-    if not SHA_PATTERN.fullmatch(revision):
-        fail(f"Cargo.lock package {name} has no exact git revision")
-    query = urllib.parse.parse_qs(parsed.query)
-    tag = query.get("tag", [None])[0]
-    return LockedPackage(name, version, revision, tag)
-
-
 def release_targets() -> List[package.Target]:
     targets = []
     for name in RELEASE_TARGETS:
@@ -248,7 +186,10 @@ def expected_names(commit: str) -> Dict[str, str]:
 
 
 def collect_artifacts(
-    artifacts: Path, repo_root: Path, tag: ReleaseTag
+    artifacts: Path,
+    repo_root: Path,
+    tag: ReleaseTag,
+    locked: dict[str, dict[str, str]],
 ) -> List[PackageArtifact]:
     if not artifacts.is_dir():
         fail(f"missing artifact directory: {artifacts}")
@@ -273,7 +214,7 @@ def collect_artifacts(
         archive = by_name[archive_name]
         checksum = by_name[f"{archive_name}.sha256"]
         digest = package.verify_archive_checksum(archive, checksum)
-        verify_archive_contents(archive, repo_root, target, tag)
+        verify_archive_contents(archive, repo_root, target, tag, locked)
         result.append(PackageArtifact(target, archive, checksum, digest))
     return result
 
@@ -294,7 +235,11 @@ def read_tagged_file(repo_root: Path, commit: str, relative: str) -> bytes:
 
 
 def verify_archive_contents(
-    archive: Path, repo_root: Path, target: package.Target, tag: ReleaseTag
+    archive: Path,
+    repo_root: Path,
+    target: package.Target,
+    tag: ReleaseTag,
+    locked: dict[str, dict[str, str]],
 ) -> None:
     package_root_name = f"{package.PACKAGE_NAME}-{tag.commit}-{target.name}"
     with tempfile.TemporaryDirectory(prefix="lancedb-c-release-verify-") as temp:
@@ -309,7 +254,7 @@ def verify_archive_contents(
         if not manifest_path.is_file():
             fail(f"{archive.name} has no manifest.json")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        expected_manifest = package.package_manifest(target, tag.commit, tag.version)
+        expected_manifest = package.package_manifest(target, tag.commit, tag.version, locked)
         if manifest != expected_manifest:
             fail(
                 f"{archive.name} manifest mismatch:\n"
@@ -362,10 +307,10 @@ def verify_archive_contents(
 
 
 def render_notes(
-    tag: ReleaseTag, packages: List[PackageArtifact], locked: Dict[str, LockedPackage]
+    tag: ReleaseTag,
+    packages: List[PackageArtifact],
+    locked: dict[str, dict[str, str]],
 ) -> str:
-    lancedb = locked["lancedb"]
-    lance = locked["lance"]
     lines = [
         f"# lancedb-c {tag.name}",
         "",
@@ -396,14 +341,17 @@ def render_notes(
             f"| Tag type | `{tag.tag_type}` |",
             f"| Peeled commit | `{tag.commit}` |",
             f"| Package version | `{tag.version}` |",
-            f"| LanceDB SDK | `lancedb {lancedb.version}`"
-            + (f" (`{lancedb.tag}`)" if lancedb.tag else "")
-            + f", revision `{lancedb.revision}` |",
-            f"| Lance | `{lance.version}`"
-            + (f" (`{lance.tag}`)" if lance.tag else "")
-            + f", revision `{lance.revision}` |",
             "",
-            "The Lance revision covers `lance`, `lance-io` and `lance-namespace`.",
+            "LanceDB SDK and Lance dependencies from crates.io, as pinned in `Cargo.lock`.",
+            "",
+            "| Crate | Version | `.crate` SHA-256 |",
+            "| --- | --- | --- |",
+        ]
+    )
+    for name, crate in locked.items():
+        lines.append(f"| `{name}` | `{crate['version']}` | `{crate['checksum']}` |")
+    lines.extend(
+        [
             "",
             "## Packages",
             "",
@@ -424,7 +372,7 @@ def render_notes(
             "",
             "Archives contain `LICENSE`, `include/lancedb.h`, the target shared "
             "library, `manifest.json` and an internal `SHA256SUMS`. The manifest "
-            "records the tag-derived version and peeled commit.",
+            "records the tag-derived version, peeled commit and locked crate provenance.",
             "",
         ]
     )
@@ -444,8 +392,9 @@ def prepare(args: argparse.Namespace) -> None:
         args.tag, args.tag_object, args.tag_commit, args.head_commit
     )
     repo_root = Path(args.repo_root).resolve()
-    locked = read_locked_packages(repo_root)
-    packages = collect_artifacts(Path(args.artifacts).resolve(), repo_root, tag)
+    lock_text = read_tagged_file(repo_root, tag.commit, "Cargo.lock").decode("utf-8")
+    locked = package.locked_crates(lock_text)
+    packages = collect_artifacts(Path(args.artifacts).resolve(), repo_root, tag, locked)
 
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)

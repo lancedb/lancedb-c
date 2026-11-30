@@ -64,6 +64,8 @@ Each release lists one archive per target from the table above, a sibling
 have the form `lancedb-c-<commit>-<target>.tar.gz`, where `<commit>` is the
 packaged commit shown on the release page. The release notes and the
 `manifest.json` in each archive record the exact version, commit and target.
+Current packages also record the locked crates.io SDK and Lance dependencies,
+including their crate checksums.
 
 Download the archive for your target and its sibling `.sha256` file, then
 verify and extract it. This example uses `linux-amd64`; set `tag` to the release
@@ -378,8 +380,9 @@ threads. See [Threading and unwinding](docs/threading.rst).
 
 ### Versioning
 
-The release version comes from the Git tag; the Cargo package version stays
-`0.0.0`. The installed header exposes `LANCEDB_VERSION_MAJOR`,
+The release version comes from the Git tag. The Cargo package version stays
+`0.0.0`, and the Rust SDK follows the newest stable `lancedb` crate on crates.io
+with an exact version pin. The installed header exposes `LANCEDB_VERSION_MAJOR`,
 `LANCEDB_VERSION_MINOR`, `LANCEDB_VERSION_PATCH` and `LANCEDB_VERSION_STRING`;
 `lancedb_version()` returns the runtime version from the loaded library. The
 checked-in header reports `0.0.0-dev`.

@@ -185,6 +185,16 @@ Generated HTML is written to `build-docs/docs/html`. Doxygen must be installed.
 `docs/api/*.rst` contains one page per Doxygen group; add or rename a group in
 the header and the matching page together.
 
+## Updating the Rust SDK
+
+Pin the newest stable `lancedb` crate from crates.io with an exact version
+(`"=X.Y.Z"`). Match the versions of the direct Lance dependencies, including
+`lance-io` in the external provider example, to those in the published SDK.
+The example shares the root workspace lockfile. After updating the manifests,
+run `cargo update --workspace` and `cargo check --locked --workspace`, then
+commit `Cargo.lock` with the manifest changes. Check the SDK and Lance versions
+and checksums in the lockfile against crates.io.
+
 ## Packaging and releases
 
 The public versioning, ABI and package layout are documented in
