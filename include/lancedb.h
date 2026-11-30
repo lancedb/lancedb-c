@@ -2777,12 +2777,14 @@ void lancedb_free_blob_files(LanceDBBlobFile** files, size_t count);
  * source version, commit microseconds, column and row reference are validated,
  * and the caller's table checkout is not changed. Remote tables require a
  * server with blob-file support (0.5.0 or newer) and send the source URI,
- * branch, version, commit microseconds and row reference to the authenticated
- * byte-range endpoint; the server performs the source check, so a mismatch can
- * surface at open or on a later read. An External descriptor with a zero stored
- * size can issue an object metadata/HEAD request during open, so access or
- * response errors can fail before a handle is returned. As with
- * lancedb_table_fetch_blob_files(), no BlobFile retention lease is acquired:
+ * branch, version, commit microseconds and row reference to the server for
+ * validation. A mismatch can surface at open or on a later read. When the
+ * server advertises direct Blob V2 reads, eligible reads can use short-lived
+ * URLs and require access to the object-store endpoint. An External descriptor
+ * with a zero stored size can issue an object metadata/HEAD request during
+ * open, so access or response errors can fail before a handle is returned.
+ *
+ * As with lancedb_table_fetch_blob_files(), no BlobFile retention lease is acquired:
  * dataset cleanup or external object changes can make later reads fail. On
  * success the returned handle owns its SDK BlobFile and stays usable after this
  * table and the Arrow input are released; free it with

@@ -459,13 +459,14 @@ unsafe fn read_descriptor_row(
 /// microseconds, column and row reference during open and do not change the
 /// caller's table checkout. Remote tables require a server with blob-file
 /// support (0.5.0 or newer) and send the source URI, branch, version, commit
-/// microseconds and row reference to the authenticated byte-range endpoint; the
-/// server performs the source check, so a mismatch can surface at open or on a
-/// later read. An External descriptor with a zero stored size can issue an
-/// object metadata/HEAD request during open, so access or response errors can
-/// fail before a handle is returned. As with `fetch_blob_files`, no `BlobFile`
+/// microseconds and row reference to the server for validation. A mismatch can
+/// surface at open or on a later read. When the server advertises direct Blob
+/// V2 reads, eligible reads can use short-lived URLs and require access to the
+/// object-store endpoint. An External descriptor with a zero stored size can
+/// issue an object metadata/HEAD request during open, so access or response
+/// errors can fail before a handle is returned. As with `fetch_blob_files`, no `BlobFile`
 /// retention lease is acquired: dataset cleanup or external object changes can
-/// make later reads fail. SDK errors keep their existing mapping and timing.
+/// make later reads fail. SDK failures keep their existing error mapping.
 ///
 /// NULL required pointers, a negative or out-of-range `row_index`, missing
 /// fields, wrong struct field types and NULL required values return
