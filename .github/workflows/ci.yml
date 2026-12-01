@@ -228,11 +228,9 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=sccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
 
-      # The static leg's install and C17 checks need the final library. Running
-      # them before the full build keeps check-install from switching the Cargo
-      # unit back after the provider edge, which would compile lancedb-c a third
-      # time on a warm cache. The staged library, C17 consumer and CTest roster
-      # are unchanged; only the order inside the job changes.
+      # Run install, C17 and sanitizer checks while Cargo can reuse the final
+      # Rust library. The full build also compiles lancedb-c with different
+      # linker flags as a dependency of the registry example's provider.
       - name: Check installed package consumers (static, before build)
         if: matrix.lib_type == 'static'
         run: cmake --build --preset "${{ matrix.preset }}" --target check-install
@@ -241,9 +239,6 @@ jobs:
         if: matrix.lib_type == 'static'
         run: cmake --build --preset "${{ matrix.preset }}" --target check-c17
 
-      - name: Build
-        run: cmake --build --preset "${{ matrix.preset }}"
-
       - name: Check installed package consumers
         if: matrix.lib_type == 'shared'
         run: cmake --build --preset "${{ matrix.preset }}" --target check-install
@@ -251,9 +246,6 @@ jobs:
       - name: Check C17 consumer
         if: matrix.lib_type == 'shared'
         run: cmake --build --preset "${{ matrix.preset }}" --target check-c17
-
-      - name: Test
-        run: ctest --preset "${{ matrix.preset }}" -j
 
       - name: Install Clang sanitizer toolchain
         if: matrix.os == 'ubuntu-latest' && matrix.lib_type == 'shared'
@@ -292,6 +284,12 @@ jobs:
         env:
           UBSAN_OPTIONS: print_stacktrace=1
         run: ctest --test-dir build-sanitize --output-on-failure --no-tests=error
+
+      - name: Build
+        run: cmake --build --preset "${{ matrix.preset }}"
+
+      - name: Test
+        run: ctest --preset "${{ matrix.preset }}" -j
 
       - name: Show test diagnostics
         if: failure()
@@ -420,11 +418,12 @@ jobs:
             -DCMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -DLANCEDB_CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
 
-      - name: Build
-        run: ninja -C build
-
+      # Stage and check the final Rust library before building the provider.
       - name: Check installed package consumers
         run: ninja -C build check-install
+
+      - name: Build
+        run: ninja -C build
 
       - name: Test
         run: ctest --test-dir build -j --output-on-failure
