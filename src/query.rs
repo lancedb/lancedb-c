@@ -28,7 +28,7 @@ use lancedb::query::{
 };
 use lancedb::rerankers::rrf::RRFReranker;
 use lancedb::rerankers::NormalizeMethod;
-use lancedb::{DistanceType, Table};
+use lancedb::{ApproxMode, DistanceType, Table};
 
 use crate::connection::{get_runtime, LanceDBTable};
 use crate::error::{
@@ -52,6 +52,7 @@ pub struct LanceDBQuery {
     filter: Option<String>,
     df_filter: Option<Expr>,
     full_text_search: Option<FullTextSearchQuery>,
+    scan_in_order: Option<bool>,
 }
 
 /// Opaque handle to a structured full-text query
@@ -317,6 +318,15 @@ fn add_stored_query_vector(
     }
 }
 
+/// Approximate vector search mode for the C API.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub enum LanceDBApproxMode {
+    Fast = 0,
+    Normal = 1,
+    Accurate = 2,
+}
+
 /// Opaque handle to a LanceDB VectorQuery
 #[repr(C)]
 pub struct LanceDBVectorQuery {
@@ -340,6 +350,8 @@ pub struct LanceDBVectorQuery {
     nprobes: Option<usize>,
     refine_factor: Option<u32>,
     ef: Option<usize>,
+    search_effort: Option<f64>,
+    approx_mode: Option<ApproxMode>,
 }
 
 /// One column ordering for `lancedb_query_order_by` and
@@ -390,6 +402,7 @@ pub unsafe extern "C" fn lancedb_query_new(table: *const LanceDBTable) -> *mut L
         filter: None,
         df_filter: None,
         full_text_search: None,
+        scan_in_order: None,
     });
 
     Box::into_raw(query)
@@ -440,6 +453,8 @@ pub unsafe extern "C" fn lancedb_vector_query_new(
         nprobes: None,
         refine_factor: None,
         ef: None,
+        search_effort: None,
+        approx_mode: None,
     });
 
     Box::into_raw(vector_query)
@@ -560,6 +575,8 @@ pub unsafe extern "C" fn lancedb_vector_query_new_typed(
         nprobes: None,
         refine_factor: None,
         ef: None,
+        search_effort: None,
+        approx_mode: None,
     }))
 }
 
@@ -1178,6 +1195,28 @@ pub unsafe extern "C" fn lancedb_query_order_by(
             LanceDBError::InvalidArgument
         }
     }
+}
+
+/// Set whether an ordinary scan must follow storage order.
+///
+/// Leaving this unset preserves the SDK backend default. Conflicts and backend
+/// support are checked by the SDK during execution or inspection.
+/// # Safety
+/// - `query` must be a valid pointer returned from `lancedb_query_new`
+/// - `error_message` can be NULL to ignore detailed error messages
+#[no_mangle]
+pub unsafe extern "C" fn lancedb_query_scan_in_order(
+    query: *mut LanceDBQuery,
+    ordered: bool,
+    error_message: *mut *mut c_char,
+) -> LanceDBError {
+    if query.is_null() {
+        set_invalid_argument_message(error_message);
+        return LanceDBError::InvalidArgument;
+    }
+
+    (*query).scan_in_order = Some(ordered);
+    LanceDBError::Success
 }
 
 /// Ask a plain query to return the `_rowid` metadata column
@@ -2514,6 +2553,70 @@ pub unsafe extern "C" fn lancedb_vector_query_ef(
     LanceDBError::Success
 }
 
+/// Set initial IVF search effort. NULL clears the override.
+///
+/// The SDK validates effort during this call. A rejected value leaves the
+/// previous setting in place.
+/// # Safety
+/// - `query` must be a valid vector query handle
+/// - `effort` must be NULL or point to a readable `double` for this call
+/// - `error_message` can be NULL to ignore detailed error messages
+#[no_mangle]
+pub unsafe extern "C" fn lancedb_vector_query_search_effort(
+    query: *mut LanceDBVectorQuery,
+    effort: *const f64,
+    error_message: *mut *mut c_char,
+) -> LanceDBError {
+    if query.is_null() {
+        set_invalid_argument_message(error_message);
+        return LanceDBError::InvalidArgument;
+    }
+
+    let query = &mut *query;
+    let effort = effort.as_ref().copied();
+    // Use a temporary SDK builder so the setter can validate effort without
+    // checking the real vectors or other query settings before planning.
+    if let Err(error) = query
+        .table
+        .vector_search(&[0.0_f32])
+        .and_then(|sdk_query| sdk_query.search_effort(effort))
+    {
+        return handle_error(&error, error_message);
+    }
+
+    query.search_effort = effort;
+    LanceDBError::Success
+}
+
+/// Select the SDK speed and accuracy tradeoff for approximate vector search.
+/// # Safety
+/// - `query` must be a valid vector query handle
+/// - `error_message` can be NULL to ignore detailed error messages
+#[no_mangle]
+pub unsafe extern "C" fn lancedb_vector_query_approx_mode(
+    query: *mut LanceDBVectorQuery,
+    mode: c_int,
+    error_message: *mut *mut c_char,
+) -> LanceDBError {
+    if query.is_null() {
+        set_invalid_argument_message(error_message);
+        return LanceDBError::InvalidArgument;
+    }
+
+    let mode = match mode {
+        value if value == LanceDBApproxMode::Fast as c_int => ApproxMode::Fast,
+        value if value == LanceDBApproxMode::Normal as c_int => ApproxMode::Normal,
+        value if value == LanceDBApproxMode::Accurate as c_int => ApproxMode::Accurate,
+        _ => {
+            set_invalid_argument_message(error_message);
+            return LanceDBError::InvalidArgument;
+        }
+    };
+
+    (*query).approx_mode = Some(mode);
+    LanceDBError::Success
+}
+
 /// Build the SDK query from every setting held by a plain C query handle.
 ///
 /// Execution, plan, schema and analysis all use this path so they observe the
@@ -2532,6 +2635,9 @@ fn configured_plain_query(query: &LanceDBQuery) -> Query {
     }
     if let Some(ref order_by) = query.order_by {
         rust_query = rust_query.order_by(Some(order_by.clone()));
+    }
+    if let Some(ordered) = query.scan_in_order {
+        rust_query = rust_query.scan_in_order(ordered);
     }
     if query.with_row_id {
         rust_query = rust_query.with_row_id();
@@ -2612,6 +2718,12 @@ fn configured_vector_query(
     }
     if let Some(ef) = query.ef {
         rust_query = rust_query.ef(ef);
+    }
+    if let Some(effort) = query.search_effort {
+        rust_query = rust_query.search_effort(effort)?;
+    }
+    if let Some(mode) = query.approx_mode {
+        rust_query = rust_query.approx_mode(mode);
     }
     if query.postfilter {
         rust_query = rust_query.postfilter();

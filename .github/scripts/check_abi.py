@@ -308,6 +308,7 @@ class Allow:
 ENUM_PREFIXES = {
     "LanceDBError": "LANCEDB_",
     "LanceDBDistanceType": "LANCEDB_DISTANCE_",
+    "LanceDBApproxMode": "LANCEDB_APPROX_MODE_",
     "LanceDBQueryVectorType": "LANCEDB_QUERY_VECTOR_",
     "LanceDBFtsOperator": "LANCEDB_FTS_OPERATOR_",
     "LanceDBFtsOccur": "LANCEDB_FTS_OCCUR_",

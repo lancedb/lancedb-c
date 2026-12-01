@@ -505,6 +505,57 @@ TEST_CASE("Remote tag checkout validates the snapshot before pinning", "[table]"
   REQUIRE(lancedb_table_count_rows(table.get()) == 3);
 }
 
+TEST_CASE("Remote vector plans forward explicit search controls", "[query][vector_query]") {
+  LoopbackHttpServer server([](const HttpRequest& request) -> HttpResponse {
+    if (request.path == "/v1/table/my_table/describe/") {
+      return {200, "{}"};
+    }
+    if (request.path == "/v1/table/my_table/explain_plan/") {
+      return {200, R"("remote vector plan")"};
+    }
+    return {404, "{}"};
+  });
+  ConnectionPtr connection = open_remote_connection(server.url());
+  TablePtr table = open_remote_table(connection.get());
+  const float values[] = {0.1f, 0.2f};
+  const LanceDBQueryVector vector = {LANCEDB_QUERY_VECTOR_F32, values, 2};
+  std::unique_ptr<LanceDBVectorQuery, decltype(&lancedb_vector_query_free)> query(
+      lancedb_vector_query_new_typed(table.get(), &vector, 1), lancedb_vector_query_free);
+  REQUIRE(query != nullptr);
+
+  auto explain_request = [&] {
+    const size_t before = server.requests().size();
+    char* plan = nullptr;
+    REQUIRE(lancedb_vector_query_explain_plan(query.get(), false, &plan, nullptr) == LANCEDB_SUCCESS);
+    lancedb_free_string(plan);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == before + 1);
+    REQUIRE(requests.back().method == "POST");
+    REQUIRE(requests.back().path == "/v1/table/my_table/explain_plan/");
+    return requests.back().body;
+  };
+
+  const auto defaults = explain_request();
+  CHECK(defaults.find(R"("search_effort":)") == std::string::npos);
+  CHECK(defaults.find(R"("approx_mode":)") == std::string::npos);
+
+  const double effort = 0.5;
+  REQUIRE(lancedb_vector_query_search_effort(query.get(), &effort, nullptr) == LANCEDB_SUCCESS);
+  const struct {
+    LanceDBApproxMode mode;
+    const char* field;
+  } modes[] = {{LANCEDB_APPROX_MODE_FAST, R"("approx_mode":"fast")"},
+               {LANCEDB_APPROX_MODE_NORMAL, R"("approx_mode":"normal")"},
+               {LANCEDB_APPROX_MODE_ACCURATE, R"("approx_mode":"accurate")"}};
+  for (const auto& [mode, field] : modes) {
+    REQUIRE(lancedb_vector_query_approx_mode(query.get(), mode, nullptr) == LANCEDB_SUCCESS);
+    REQUIRE(lancedb_vector_query_approx_mode(query.get(), -1, nullptr) == LANCEDB_INVALID_ARGUMENT);
+    const auto configured = explain_request();
+    CHECK(configured.find(field) != std::string::npos);
+    CHECK(configured.find(R"("search_effort":0.5,)") != std::string::npos);
+  }
+}
+
 TEST_CASE("Remote branch diff and cherry-pick forward SDK results", "[table]") {
   LoopbackHttpServer server(handle_request);
   ConnectionPtr connection = open_remote_connection(server.url());
