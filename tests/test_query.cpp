@@ -426,6 +426,35 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Query - column ordering", "[query][ord
     REQUIRE(keys_of(rows) == std::vector<std::string>{"key_9", "key_8", "key_7"});
   }
 
+  SECTION("requiring storage order conflicts with a column sort") {
+    LanceDBQuery* query = lancedb_query_new(table);
+    REQUIRE(query != nullptr);
+    const LanceDBColumnOrdering ordering = {"key", /*ascending=*/0, /*nulls_first=*/0};
+    REQUIRE(lancedb_query_order_by(query, &ordering, 1, nullptr) == LANCEDB_SUCCESS);
+    REQUIRE(lancedb_query_limit(query, 2, nullptr) == LANCEDB_SUCCESS);
+    REQUIRE(lancedb_query_scan_in_order(query, true, nullptr) == LANCEDB_SUCCESS);
+
+    char* error = nullptr;
+    char* plan = nullptr;
+    REQUIRE(lancedb_query_explain_plan(query, false, &plan, &error) == LANCEDB_INVALID_INPUT);
+    REQUIRE(plan == nullptr);
+    REQUIRE(error != nullptr);
+    CHECK(std::string(error).find("conflicts with a nonempty order_by") != std::string::npos);
+    lancedb_free_string(error);
+    error = nullptr;
+
+    FFI_ArrowSchema* schema = nullptr;
+    REQUIRE(lancedb_query_output_schema(query, &schema, &error) == LANCEDB_INVALID_INPUT);
+    REQUIRE(schema == nullptr);
+    REQUIRE(error != nullptr);
+    CHECK(std::string(error).find("conflicts with a nonempty order_by") != std::string::npos);
+    lancedb_free_string(error);
+
+    REQUIRE(lancedb_query_scan_in_order(query, false, nullptr) == LANCEDB_SUCCESS);
+    auto rows = collect_query_rows(lancedb_query_execute(query));
+    REQUIRE(keys_of(rows) == std::vector<std::string>{"key_9", "key_8"});
+  }
+
   SECTION("invalid input preserves the ordering and zero entries reset it") {
     LanceDBQuery* query = lancedb_query_new(table);
     REQUIRE(query != nullptr);
@@ -848,7 +877,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Query - row id and fast search flags",
       static_cast<int>(appended_rows), static_cast<int>(indexed_rows));
   REQUIRE(lancedb_table_add(table, create_reader_from_batch(appended), nullptr) == LANCEDB_SUCCESS);
 
-  auto run_query = [&](const std::string& filter, bool fast_search) {
+  auto run_query = [&](const std::string& filter, bool fast_search, bool ordered_scan = false) {
     LanceDBQuery* query = lancedb_query_new(table);
     REQUIRE(query != nullptr);
 
@@ -862,6 +891,10 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Query - row id and fast search flags",
     REQUIRE(error_message == nullptr);
     if (fast_search) {
       REQUIRE(lancedb_query_fast_search(query, &error_message) == LANCEDB_SUCCESS);
+      REQUIRE(error_message == nullptr);
+    }
+    if (ordered_scan) {
+      REQUIRE(lancedb_query_scan_in_order(query, true, &error_message) == LANCEDB_SUCCESS);
       REQUIRE(error_message == nullptr);
     }
 
@@ -904,6 +937,15 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Query - row id and fast search flags",
     REQUIRE(indexed.num_rows() == 1);
     REQUIRE(keys_of(indexed) == std::vector<std::string>{"key_3"});
     REQUIRE(row_ids_by_key(indexed).count("key_3") == 1);
+  }
+
+  SECTION("requiring storage order scans both fragments even with fast search") {
+    const char* filter = "key IN ('key_3', 'key_12')";
+    auto indexed = run_query(filter, /*fast_search=*/true);
+    REQUIRE(keys_of(indexed) == std::vector<std::string>{"key_3"});
+
+    auto ordered = run_query(filter, /*fast_search=*/true, /*ordered_scan=*/true);
+    REQUIRE(keys_of(ordered) == std::vector<std::string>{"key_3", "key_12"});
   }
 
   lancedb_table_free(table);

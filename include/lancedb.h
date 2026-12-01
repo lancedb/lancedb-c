@@ -396,6 +396,15 @@ typedef enum {
 } LanceDBDistanceType;
 
 /**
+ * Speed and accuracy tradeoff for approximate vector search
+ */
+typedef enum {
+    LANCEDB_APPROX_MODE_FAST = 0,    /**< Prefer lower latency */
+    LANCEDB_APPROX_MODE_NORMAL = 1,  /**< Use the default balance */
+    LANCEDB_APPROX_MODE_ACCURATE = 2 /**< Prefer higher recall */
+} LanceDBApproxMode;
+
+/**
  * Score normalization method for hybrid-search reranking
  *
  * LANCEDB_NORMALIZE_SCORE normalizes the raw vector distance and full-text
@@ -4182,6 +4191,35 @@ LanceDBError lancedb_query_order_by(
 );
 
 /**
+ * Set whether an ordinary scan must follow storage order
+ *
+ * With true, an embedded scan reads fragments and rows in manifest order for
+ * the version being scanned. It disables scalar index filtering, so filters
+ * can read more data and fast_search no longer skips unindexed rows. The order
+ * can change across dataset versions. False permits unordered scanning and
+ * lets an explicit sort or full-text ranking apply. Omitting this setter
+ * preserves the backend default.
+ *
+ * For Embedded queries, a nonempty order_by or full-text search conflicts
+ * with true and returns LANCEDB_INVALID_INPUT during execution or inspection.
+ * Enterprise tables and queries routed through the MemWAL LSM scanner reject
+ * true with LANCEDB_NOT_SUPPORTED. Native namespace tables with QueryTable pushdown
+ * execute the ordered scan locally and need access to table storage.
+ *
+ * @param query - pointer to LanceDBQuery
+ * @param ordered - true to require storage order, false to permit unordered scanning
+ * @param error_message - optional pointer to receive detailed error message (NULL to ignore)
+ * @return Error code indicating success or failure
+ *
+ * If error_message is provided and an error occurs, the caller must free
+ * the error message with lancedb_free_string().
+ */
+LanceDBError lancedb_query_scan_in_order(
+    LanceDBQuery* query,
+    bool ordered,
+    char** error_message);
+
+/**
  * Ask a plain query to return the `_rowid` metadata column
  *
  * This applies to ordinary scans and standalone full-text searches built with
@@ -5519,6 +5557,58 @@ LanceDBError lancedb_vector_query_ef(
     size_t ef,
     char** error_message
 );
+
+/**
+ * Set the initial IVF partition search effort
+ *
+ * The value is copied. It must be finite and in [0, 1]. At 0 the search starts
+ * at the caller minimum. At 1 it searches all partitions allowed by the
+ * caller maximum. The SDK may probe further if too few candidates are found.
+ * Any explicit effort, including 0.5, overrides nprobes regardless of setter
+ * order. Passing NULL clears the override, restoring fixed probing if nprobes
+ * is set and the SDK adaptive default of 0.5 otherwise. Effort does not
+ * change refinement, HNSW ef or flat search.
+ *
+ * The SDK forwards explicit effort to Enterprise. Native namespace tables
+ * with QueryTable pushdown execute locally when effort is set. Vector queries
+ * routed through the MemWAL LSM scanner reject explicit effort with
+ * LANCEDB_NOT_SUPPORTED.
+ *
+ * @param query - pointer to LanceDBVectorQuery
+ * @param effort - pointer to a finite value in [0, 1], or NULL to clear the override
+ * @param error_message - optional pointer to receive detailed error message (NULL to ignore)
+ * @return LANCEDB_INVALID_INPUT for an invalid value, leaving the previous setting intact
+ *
+ * If error_message is provided and an error occurs, the caller must free
+ * the error message with lancedb_free_string().
+ */
+LanceDBError lancedb_vector_query_search_effort(
+    LanceDBVectorQuery* query,
+    const double* effort,
+    char** error_message);
+
+/**
+ * Set the speed and accuracy tradeoff for approximate vector search
+ *
+ * The SDK uses this setting with RQ-quantized vector indexes and prefiltered
+ * search on HNSW sub-indexes, where LANCEDB_APPROX_MODE_FAST enables ACORN
+ * traversal. Other indexes, flat search and the MemWAL LSM scanner ignore it.
+ * The Embedded default is LANCEDB_APPROX_MODE_NORMAL. The SDK forwards
+ * explicit modes to Enterprise. Native namespace tables with QueryTable
+ * pushdown execute locally when a mode is set.
+ *
+ * @param query - pointer to LanceDBVectorQuery
+ * @param mode - integer value of a LanceDBApproxMode enumerator
+ * @param error_message - optional pointer to receive detailed error message (NULL to ignore)
+ * @return LANCEDB_INVALID_ARGUMENT for an unknown mode, leaving the previous setting intact
+ *
+ * If error_message is provided and an error occurs, the caller must free
+ * the error message with lancedb_free_string().
+ */
+LanceDBError lancedb_vector_query_approx_mode(
+    LanceDBVectorQuery* query,
+    int mode,
+    char** error_message);
 
 /**
  * Get the output schema of a query

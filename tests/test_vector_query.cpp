@@ -989,6 +989,43 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Query - configuration parameter
     lancedb_free_arrow_schema(result_schema);
   }
 
+  SECTION("Search effort overrides fixed IVF probes until cleared") {
+    auto vector = vector_for_row(0);
+    std::unique_ptr<LanceDBVectorQuery, decltype(&lancedb_vector_query_free)> query(
+        lancedb_vector_query_new(table, vector.data(), vector.size()), lancedb_vector_query_free);
+    REQUIRE(query != nullptr);
+    REQUIRE(lancedb_vector_query_limit(query.get(), 1, nullptr) == LANCEDB_SUCCESS);
+    REQUIRE(lancedb_vector_query_nprobes(query.get(), 1, nullptr) == LANCEDB_SUCCESS);
+
+    auto require_searched_partitions = [&](int expected) {
+      char* plan = nullptr;
+      REQUIRE(lancedb_vector_query_analyze_plan(query.get(), &plan, nullptr) == LANCEDB_SUCCESS);
+      REQUIRE(plan != nullptr);
+      std::string analyzed(plan);
+      lancedb_free_string(plan);
+      INFO(analyzed);
+      REQUIRE(analyzed.find("ANNSubIndex") != std::string::npos);
+      REQUIRE(analyzed.find("partitions_searched=" + std::to_string(expected)) != std::string::npos);
+    };
+
+    require_searched_partitions(1);
+    const double maximum_effort = 1.0;
+    REQUIRE(lancedb_vector_query_search_effort(query.get(), &maximum_effort, nullptr) == LANCEDB_SUCCESS);
+    REQUIRE(lancedb_vector_query_nprobes(query.get(), 2, nullptr) == LANCEDB_SUCCESS);
+    for (double invalid : {-0.1, 1.1, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity()}) {
+      char* error = nullptr;
+      REQUIRE(lancedb_vector_query_search_effort(query.get(), &invalid, &error) == LANCEDB_INVALID_INPUT);
+      REQUIRE(error != nullptr);
+      CHECK(std::string(error).find("search_effort must be finite and in [0, 1]") != std::string::npos);
+      lancedb_free_string(error);
+    }
+    require_searched_partitions(config.num_partitions);
+
+    REQUIRE(lancedb_vector_query_search_effort(query.get(), nullptr, nullptr) == LANCEDB_SUCCESS);
+    require_searched_partitions(2);
+  }
+
   SECTION("Test refine_factor parameter") {
     std::vector<float> query_vector = generate_random_query_vector(TEST_SCHEMA_DIMENSIONS);
 
