@@ -5452,12 +5452,12 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Table Blob Array Reading", "[table][bl
 
     auto blobs = fetch_blob_array(table, "image", {row_4, row_1, row_2, row_3, row_1});
     REQUIRE(blobs->length() == 5);
-    REQUIRE(blobs->GetView(0) == std::string_view("pay\0load", 8));
-    REQUIRE(blobs->GetView(1) == std::string_view("alpha"));
+    REQUIRE(blobs->GetString(0) == std::string("pay\0load", 8));
+    REQUIRE(blobs->GetString(1) == std::string("alpha"));
     REQUIRE(blobs->IsNull(2));
     REQUIRE_FALSE(blobs->IsNull(3));
     REQUIRE(blobs->GetView(3).empty());
-    REQUIRE(blobs->GetView(4) == std::string_view("alpha"));
+    REQUIRE(blobs->GetString(4) == std::string("alpha"));
 
     auto empty = fetch_blob_array(table, "image", {});
     REQUIRE(empty->length() == 0);
@@ -5478,7 +5478,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Table Blob Array Reading", "[table][bl
     auto detached = import_blob_array(detached_array, detached_schema);
     auto detached_blobs = std::static_pointer_cast<arrow::LargeBinaryArray>(detached);
     REQUIRE(detached_blobs->length() == 1);
-    REQUIRE(detached_blobs->GetView(0) == std::string_view("pay\0load", 8));
+    REQUIRE(detached_blobs->GetString(0) == std::string("pay\0load", 8));
   }
 
   SECTION("fetch_blobs reports invalid input and SDK errors without partial outputs") {
@@ -5569,15 +5569,15 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Table Blob Array Reading", "[table][bl
     };
     auto ranges = fetch_blob_range_array(table, "image", requests, std::size(requests));
     REQUIRE(ranges->length() == static_cast<int64_t>(std::size(requests)));
-    REQUIRE(ranges->GetView(0) == std::string_view("\0loa", 4));
-    REQUIRE(ranges->GetView(1) == std::string_view("lph"));
+    REQUIRE(ranges->GetString(0) == std::string("\0loa", 4));
+    REQUIRE(ranges->GetString(1) == std::string("lph"));
     REQUIRE_FALSE(ranges->IsNull(2));
     REQUIRE(ranges->GetView(2).empty());
     REQUIRE(ranges->IsNull(3));
     REQUIRE_FALSE(ranges->IsNull(4));
     REQUIRE(ranges->GetView(4).empty());
-    REQUIRE(ranges->GetView(5) == std::string_view("al"));
-    REQUIRE(ranges->GetView(6) == std::string_view("al"));
+    REQUIRE(ranges->GetString(5) == std::string("al"));
+    REQUIRE(ranges->GetString(6) == std::string("al"));
 
     auto empty = fetch_blob_range_array(table, "image", nullptr, 0);
     REQUIRE(empty->length() == 0);

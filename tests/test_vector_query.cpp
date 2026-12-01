@@ -4,11 +4,19 @@
  */
 
 #include "test_common.h"
-#include <arrow/util/float16.h>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
 #include <random>
+
+// arrow::util::Float16 is missing from older Arrow releases (e.g. 9.0.0).
+#if __has_include(<arrow/util/float16.h>)
+#include <arrow/util/float16.h>
+#define LANCEDB_TEST_HAVE_ARROW_FLOAT16 1
+#else
+#include <cstring>
+#endif
 
 // Helper function to generate random query vector
 static std::vector<float> generate_random_query_vector(size_t dimensions) {
@@ -106,11 +114,25 @@ static std::vector<float> vector_for_row(int row) {
   return vector;
 }
 
+// Convert a float to IEEE 754 binary16 bits. Uses Arrow's Float16 when the
+// installed Arrow provides it, and the compiler's native half-float type
+// otherwise.
+static uint16_t float_to_f16_bits(float value) {
+#ifdef LANCEDB_TEST_HAVE_ARROW_FLOAT16
+  return arrow::util::Float16::FromFloat(value).bits();
+#else
+  const _Float16 half = static_cast<_Float16>(value);
+  uint16_t bits;
+  std::memcpy(&bits, &half, sizeof(bits));
+  return bits;
+#endif
+}
+
 static std::vector<uint16_t> f16_bits_for_row(int row) {
   std::vector<uint16_t> bits(TEST_SCHEMA_DIMENSIONS);
   for (size_t j = 0; j < TEST_SCHEMA_DIMENSIONS; j++) {
     const float value = static_cast<float>(row * 10 + static_cast<int>(j));
-    bits[j] = arrow::util::Float16::FromFloat(value).bits();
+    bits[j] = float_to_f16_bits(value);
   }
   return bits;
 }
