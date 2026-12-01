@@ -4,7 +4,7 @@
  */
 
 #include "test_common.h"
-#include <arrow/util/float16.h>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
@@ -106,11 +106,27 @@ static std::vector<float> vector_for_row(int row) {
   return vector;
 }
 
+// Encode a small non-negative integer as IEEE 754 binary16 bits. Every integer
+// below 2048 is exactly representable, so no rounding is needed. Done by hand
+// because arrow::util::Float16 is missing from older Arrow releases (e.g.
+// 9.0.0) and _Float16 is missing from older compilers (e.g. GCC 11).
+static uint16_t small_int_to_f16_bits(uint32_t value) {
+  REQUIRE(value < 2048);
+  if (value == 0) {
+    return 0;
+  }
+  uint32_t exponent = 0;
+  while ((value >> (exponent + 1)) != 0) {
+    exponent++;
+  }
+  const uint32_t mantissa = (value - (1u << exponent)) << (10 - exponent);
+  return static_cast<uint16_t>(((exponent + 15) << 10) | mantissa);
+}
+
 static std::vector<uint16_t> f16_bits_for_row(int row) {
   std::vector<uint16_t> bits(TEST_SCHEMA_DIMENSIONS);
   for (size_t j = 0; j < TEST_SCHEMA_DIMENSIONS; j++) {
-    const float value = static_cast<float>(row * 10 + static_cast<int>(j));
-    bits[j] = arrow::util::Float16::FromFloat(value).bits();
+    bits[j] = small_int_to_f16_bits(static_cast<uint32_t>(row * 10 + static_cast<int>(j)));
   }
   return bits;
 }
