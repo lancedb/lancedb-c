@@ -11,8 +11,8 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr;
 
-use lancedb::arrow::SendableRecordBatchStream;
-use lancedb::query::{ExecutableQuery, Select, TakeQuery};
+use lancedb_sdk::arrow::SendableRecordBatchStream;
+use lancedb_sdk::query::{ExecutableQuery, Select, TakeQuery};
 
 use crate::connection::{get_runtime, LanceDBTable};
 use crate::error::{
@@ -260,7 +260,9 @@ pub unsafe extern "C" fn lancedb_take_query_preserve_order(
 }
 
 /// Run the take query held by `query` and return the stream the SDK started
-fn run_take_query(query: TakeQuery) -> Result<SendableRecordBatchStream, lancedb::error::Error> {
+fn run_take_query(
+    query: TakeQuery,
+) -> Result<SendableRecordBatchStream, lancedb_sdk::error::Error> {
     get_runtime().block_on(async move { query.execute().await })
 }
 

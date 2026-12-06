@@ -115,52 +115,56 @@ const NAMESPACE_CONNECT_FAILED: &str = "Failed to connect to namespace:";
 ///
 /// Keep the match exhaustive. lancedb does not mark `Error` as non-exhaustive, so a
 /// new SDK variant must be assigned a C code here and fails the build until it is.
-pub(crate) fn error_to_error_code(error: &lancedb::error::Error) -> LanceDBError {
+pub(crate) fn error_to_error_code(error: &lancedb_sdk::error::Error) -> LanceDBError {
     match error {
-        lancedb::error::Error::InvalidTableName { .. } => LanceDBError::InvalidTableName,
+        lancedb_sdk::error::Error::InvalidTableName { .. } => LanceDBError::InvalidTableName,
         // a failure to connect to the internal namespace client is not an invalid input,
         // it is a storage failure that lost its original error on the way out of lancedb
-        lancedb::error::Error::InvalidInput { message }
+        lancedb_sdk::error::Error::InvalidInput { message }
             if message.contains(NAMESPACE_CONNECT_FAILED) =>
         {
             storage_failure_from_message(message).unwrap_or(LanceDBError::Lance)
         }
-        lancedb::error::Error::InvalidInput { .. } => LanceDBError::InvalidInput,
-        lancedb::error::Error::TableNotFound { .. } => LanceDBError::TableNotFound,
-        lancedb::error::Error::TableCorrupted { .. } => LanceDBError::TableCorrupted,
-        lancedb::error::Error::DatabaseNotFound { .. } => LanceDBError::DatabaseNotFound,
-        lancedb::error::Error::DatabaseAlreadyExists { .. } => LanceDBError::DatabaseAlreadyExists,
-        lancedb::error::Error::IndexNotFound { .. } => LanceDBError::IndexNotFound,
-        lancedb::error::Error::EmbeddingFunctionNotFound { .. } => {
+        lancedb_sdk::error::Error::InvalidInput { .. } => LanceDBError::InvalidInput,
+        lancedb_sdk::error::Error::TableNotFound { .. } => LanceDBError::TableNotFound,
+        lancedb_sdk::error::Error::TableCorrupted { .. } => LanceDBError::TableCorrupted,
+        lancedb_sdk::error::Error::DatabaseNotFound { .. } => LanceDBError::DatabaseNotFound,
+        lancedb_sdk::error::Error::DatabaseAlreadyExists { .. } => {
+            LanceDBError::DatabaseAlreadyExists
+        }
+        lancedb_sdk::error::Error::IndexNotFound { .. } => LanceDBError::IndexNotFound,
+        lancedb_sdk::error::Error::EmbeddingFunctionNotFound { .. } => {
             LanceDBError::EmbeddingFunctionNotFound
         }
-        lancedb::error::Error::ColumnNotFound { .. } => LanceDBError::ColumnNotFound,
-        lancedb::error::Error::FieldNotFound { .. } => LanceDBError::FieldNotFound,
-        lancedb::error::Error::ColumnAlreadyExists { .. } => LanceDBError::ColumnAlreadyExists,
-        lancedb::error::Error::NotAComputedColumn { .. } => LanceDBError::NotAComputedColumn,
-        lancedb::error::Error::NotAMaterializedView { .. } => LanceDBError::NotAMaterializedView,
-        lancedb::error::Error::InvalidExpression { .. } => LanceDBError::InvalidExpression,
-        lancedb::error::Error::TableAlreadyExists { .. } => LanceDBError::TableAlreadyExists,
-        lancedb::error::Error::CreateDir { .. } => LanceDBError::CreateDir,
-        lancedb::error::Error::Schema { .. } => LanceDBError::Schema,
+        lancedb_sdk::error::Error::ColumnNotFound { .. } => LanceDBError::ColumnNotFound,
+        lancedb_sdk::error::Error::FieldNotFound { .. } => LanceDBError::FieldNotFound,
+        lancedb_sdk::error::Error::ColumnAlreadyExists { .. } => LanceDBError::ColumnAlreadyExists,
+        lancedb_sdk::error::Error::NotAComputedColumn { .. } => LanceDBError::NotAComputedColumn,
+        lancedb_sdk::error::Error::NotAMaterializedView { .. } => {
+            LanceDBError::NotAMaterializedView
+        }
+        lancedb_sdk::error::Error::InvalidExpression { .. } => LanceDBError::InvalidExpression,
+        lancedb_sdk::error::Error::TableAlreadyExists { .. } => LanceDBError::TableAlreadyExists,
+        lancedb_sdk::error::Error::CreateDir { .. } => LanceDBError::CreateDir,
+        lancedb_sdk::error::Error::Schema { .. } => LanceDBError::Schema,
         #[cfg(feature = "remote")]
-        lancedb::error::Error::Sql { .. } => LanceDBError::Sql,
+        lancedb_sdk::error::Error::Sql { .. } => LanceDBError::Sql,
         // the namespace backend wraps all of its failures into a generic runtime error
         // (lancedb: database/namespace.rs), so a missing table or namespace is recovered
         // from the message
-        lancedb::error::Error::Runtime { message } => {
+        lancedb_sdk::error::Error::Runtime { message } => {
             not_found_from_message(message).unwrap_or(LanceDBError::Runtime)
         }
-        lancedb::error::Error::Timeout { .. } => LanceDBError::Timeout,
-        lancedb::error::Error::JobFailed { .. } => LanceDBError::JobFailed,
-        lancedb::error::Error::JobCancelled { .. } => LanceDBError::JobCancelled,
-        lancedb::error::Error::JobNotFound { .. } => LanceDBError::JobNotFound,
-        lancedb::error::Error::ObjectStore { source } => {
+        lancedb_sdk::error::Error::Timeout { .. } => LanceDBError::Timeout,
+        lancedb_sdk::error::Error::JobFailed { .. } => LanceDBError::JobFailed,
+        lancedb_sdk::error::Error::JobCancelled { .. } => LanceDBError::JobCancelled,
+        lancedb_sdk::error::Error::JobNotFound { .. } => LanceDBError::JobNotFound,
+        lancedb_sdk::error::Error::ObjectStore { source } => {
             storage_failure_from_message(&source.to_string()).unwrap_or(LanceDBError::ObjectStore)
         }
         // the namespace errors and the object store errors are wrapped by lance without
         // their original variant, so the actionable ones are recovered from the message
-        lancedb::error::Error::Lance { source } => {
+        lancedb_sdk::error::Error::Lance { source } => {
             let message = source.to_string();
             let fallback = match source {
                 lance::Error::NotFound { .. } => LanceDBError::NotFound,
@@ -175,25 +179,25 @@ pub(crate) fn error_to_error_code(error: &lancedb::error::Error) -> LanceDBError
         // the remote variants only exist when the SDK is built with its
         // `remote` feature, which is off when this library is built without it
         #[cfg(feature = "remote")]
-        lancedb::error::Error::Http { .. } => LanceDBError::Http,
+        lancedb_sdk::error::Error::Http { .. } => LanceDBError::Http,
         #[cfg(feature = "remote")]
-        lancedb::error::Error::Retry { .. } => LanceDBError::Retry,
+        lancedb_sdk::error::Error::Retry { .. } => LanceDBError::Retry,
         #[cfg(feature = "remote")]
-        lancedb::error::Error::ResponseInterrupted { .. } => LanceDBError::ResponseInterrupted,
-        lancedb::error::Error::Arrow { .. } => LanceDBError::Arrow,
-        lancedb::error::Error::NotSupported { .. } => LanceDBError::NotSupported,
+        lancedb_sdk::error::Error::ResponseInterrupted { .. } => LanceDBError::ResponseInterrupted,
+        lancedb_sdk::error::Error::Arrow { .. } => LanceDBError::Arrow,
+        lancedb_sdk::error::Error::NotSupported { .. } => LanceDBError::NotSupported,
         // An External error is a transparent pass-through of an error created outside
         // lancedb. It stays distinct from Other, whose message and optional source are
         // owned by lancedb, so a C caller can tell the two apart.
-        lancedb::error::Error::External { .. } => LanceDBError::External,
-        lancedb::error::Error::Other { .. } => LanceDBError::Other,
+        lancedb_sdk::error::Error::External { .. } => LanceDBError::External,
+        lancedb_sdk::error::Error::Other { .. } => LanceDBError::Other,
     }
 }
 
 /// Set error message for detailed error reporting
 pub(crate) unsafe fn set_error_message(
     error_message_out: *mut *mut c_char,
-    error: &lancedb::error::Error,
+    error: &lancedb_sdk::error::Error,
 ) {
     if error_message_out.is_null() {
         return;
@@ -212,7 +216,7 @@ pub(crate) unsafe fn set_error_message(
 
 /// Handle error with optional message
 pub(crate) unsafe fn handle_error(
-    error: &lancedb::error::Error,
+    error: &lancedb_sdk::error::Error,
     error_message_out: *mut *mut c_char,
 ) -> LanceDBError {
     if !error_message_out.is_null() {
@@ -223,7 +227,7 @@ pub(crate) unsafe fn handle_error(
 
 /// Handle an error raised directly by a Lance blob-file operation.
 ///
-/// `BlobFile` methods return `lance::Error` instead of `lancedb::Error`, so the
+/// `BlobFile` methods return `lance::Error` instead of `lancedb_sdk::Error`, so the
 /// error is wrapped in the SDK variant the binding already maps. The wrapper keeps
 /// the original message and the storage/not-found message mapping. `InvalidInput`
 /// is the SDK's contract for a rejected argument such as a closed handle or an
@@ -234,7 +238,7 @@ pub(crate) unsafe fn handle_blob_file_error(
     error_message_out: *mut *mut c_char,
 ) -> LanceDBError {
     let is_invalid_input = matches!(&error, lance::Error::InvalidInput { .. });
-    let error = lancedb::error::Error::Lance { source: error };
+    let error = lancedb_sdk::error::Error::Lance { source: error };
     if !error_message_out.is_null() {
         set_error_message(error_message_out, &error);
     }

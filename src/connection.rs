@@ -17,13 +17,13 @@ use lance_io::object_store::StorageOptionsAccessor;
 use lance_namespace::models::{
     CreateNamespaceRequest, DescribeNamespaceRequest, DropNamespaceRequest,
 };
-use lancedb::connection::{
+use lancedb_sdk::connection::{
     connect, connect_namespace, ConnectBuilder, ConnectNamespaceBuilder, Connection,
     NamespaceClientPushdownOperation, TableNamesBuilder,
 };
-use lancedb::database::{CreateTableMode, ReadConsistency};
-use lancedb::utils::validate_table_name;
-use lancedb::Table;
+use lancedb_sdk::database::{CreateTableMode, ReadConsistency};
+use lancedb_sdk::utils::validate_table_name;
+use lancedb_sdk::Table;
 
 use crate::error::{
     clear_error_message, handle_error, set_custom_error_message, set_invalid_argument_message,
@@ -98,13 +98,13 @@ pub struct LanceDBTableNamesBuilder {
 /// Opaque handle to a Session
 #[repr(C)]
 pub struct LanceDBSession {
-    inner: Arc<lancedb::Session>,
+    inner: Arc<lancedb_sdk::Session>,
 }
 
 /// Opaque handle to an ObjectStoreRegistry
 #[repr(C)]
 pub struct LanceDBObjectStoreRegistry {
-    inner: Arc<lancedb::ObjectStoreRegistry>,
+    inner: Arc<lancedb_sdk::ObjectStoreRegistry>,
 }
 
 /// Opaque handle to an ObjectStoreProvider
@@ -677,7 +677,7 @@ unsafe fn c_string_map(
 
 /// Write a string listing result into the C output parameters.
 unsafe fn write_string_list(
-    result: Result<Vec<String>, lancedb::error::Error>,
+    result: Result<Vec<String>, lancedb_sdk::error::Error>,
     values_out: *mut *mut *mut c_char,
     count_out: *mut usize,
     error_message: *mut *mut c_char,
@@ -907,8 +907,8 @@ unsafe fn client_config_string(value: *const c_char) -> Result<Option<String>, &
 #[cfg(feature = "remote")]
 unsafe fn client_config_from_c(
     config: *const LanceDBClientConfig,
-) -> Result<lancedb::remote::ClientConfig, &'static str> {
-    let mut result = lancedb::remote::ClientConfig::default();
+) -> Result<lancedb_sdk::remote::ClientConfig, &'static str> {
+    let mut result = lancedb_sdk::remote::ClientConfig::default();
     if config.is_null() {
         return Ok(result);
     }
@@ -998,7 +998,7 @@ unsafe fn client_config_from_c(
         } else {
             true
         };
-        result.tls_config = Some(lancedb::remote::TlsConfig {
+        result.tls_config = Some(lancedb_sdk::remote::TlsConfig {
             cert_file: tls_cert_file,
             key_file: tls_key_file,
             ssl_ca_cert: tls_ssl_ca_cert,
@@ -1695,7 +1695,7 @@ pub unsafe extern "C" fn lancedb_connection_read_consistency(
 /// - `registry` must be a valid Arc<ObjectStoreRegistry> or None for default
 unsafe fn create_session_impl(
     options: *const LanceDBSessionOptions,
-    registry: Option<Arc<lancedb::ObjectStoreRegistry>>,
+    registry: Option<Arc<lancedb_sdk::ObjectStoreRegistry>>,
 ) -> *mut LanceDBSession {
     // Determine cache sizes from options
     let (index_cache_bytes, metadata_cache_bytes) = if options.is_null() {
@@ -1719,9 +1719,10 @@ unsafe fn create_session_impl(
     };
 
     // Use provided registry or create default
-    let registry = registry.unwrap_or_else(|| Arc::new(lancedb::ObjectStoreRegistry::default()));
+    let registry =
+        registry.unwrap_or_else(|| Arc::new(lancedb_sdk::ObjectStoreRegistry::default()));
 
-    let session = Arc::new(lancedb::Session::new(
+    let session = Arc::new(lancedb_sdk::Session::new(
         index_cache_bytes,
         metadata_cache_bytes,
         registry,
@@ -1782,7 +1783,7 @@ pub unsafe extern "C" fn lancedb_session_new_with_registry(
 /// - Null pointer on failure
 #[no_mangle]
 pub extern "C" fn lancedb_registry_new() -> *mut LanceDBObjectStoreRegistry {
-    let registry = Arc::new(lancedb::ObjectStoreRegistry::default());
+    let registry = Arc::new(lancedb_sdk::ObjectStoreRegistry::default());
     let boxed = Box::new(LanceDBObjectStoreRegistry { inner: registry });
     Box::into_raw(boxed)
 }
@@ -1983,7 +1984,7 @@ pub unsafe extern "C" fn lancedb_table_create(
         let schema = match Schema::try_from(&*schema_ptr) {
             Ok(s) => Arc::new(s),
             Err(_) => {
-                return Err(lancedb::error::Error::InvalidInput {
+                return Err(lancedb_sdk::error::Error::InvalidInput {
                     message: "Failed to import Arrow schema from C ABI".to_string(),
                 })
             }
@@ -2166,7 +2167,7 @@ pub unsafe extern "C" fn lancedb_table_create_with_options(
         Ok(schema) => Arc::new(schema),
         Err(error) => {
             return handle_error(
-                &lancedb::error::Error::Arrow { source: error },
+                &lancedb_sdk::error::Error::Arrow { source: error },
                 error_message,
             )
         }
@@ -2176,7 +2177,7 @@ pub unsafe extern "C" fn lancedb_table_create_with_options(
     let mut namespace_path = Vec::new();
     let mut location = None;
     let mut storage_options = Vec::new();
-    let mut write_options = lancedb::table::WriteOptions::default();
+    let mut write_options = lancedb_sdk::table::WriteOptions::default();
     let mut allow_external_blob_outside_bases = false;
 
     if !options.is_null() {
@@ -3496,7 +3497,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arrow_schema::{DataType, Field};
-    use lancedb::database::OpenTableRequest;
+    use lancedb_sdk::database::OpenTableRequest;
 
     use crate::types::LanceDBWriteOptions;
 
@@ -3811,14 +3812,14 @@ mod tests {
     #[test]
     fn default_client_config_keeps_sdk_defaults_and_hostname_verification() {
         let config = unsafe { client_config_from_c(ptr::null()) }.unwrap();
-        let default = lancedb::remote::ClientConfig::default();
+        let default = lancedb_sdk::remote::ClientConfig::default();
 
         assert_eq!(config.user_agent, default.user_agent);
         assert!(config.timeout_config.timeout.is_none());
         assert!(config.retry_config.retries.is_none());
         assert!(config.extra_headers.is_empty());
         assert!(config.tls_config.is_none());
-        assert!(lancedb::remote::TlsConfig::default().assert_hostname);
+        assert!(lancedb_sdk::remote::TlsConfig::default().assert_hostname);
     }
 
     #[cfg(feature = "remote")]

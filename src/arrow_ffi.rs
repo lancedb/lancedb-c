@@ -16,8 +16,8 @@ use arrow_array::ffi::FFI_ArrowArray;
 use arrow_array::{make_array, ArrayRef, StructArray};
 use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType};
-use lancedb::arrow::arrow_buffer::NullBuffer;
-use lancedb::arrow::arrow_data::ArrayData;
+use lancedb_sdk::arrow::arrow_buffer::NullBuffer;
+use lancedb_sdk::arrow::arrow_data::ArrayData;
 
 /// Import a caller-owned Arrow C Data struct array without consuming it.
 ///

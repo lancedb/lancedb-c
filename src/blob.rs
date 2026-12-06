@@ -20,7 +20,7 @@ use arrow_array::{
 };
 use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{DataType, Field, Fields, Schema};
-use lancedb::blob::{BlobDescriptor, BlobDescriptorSource, BlobFile};
+use lancedb_sdk::blob::{BlobDescriptor, BlobDescriptorSource, BlobFile};
 
 use crate::arrow_ffi::import_descriptor_struct_array;
 use crate::connection::{get_runtime, LanceDBTable};
