@@ -26,19 +26,20 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 # Forwarded features of the pinned lancedb SDK. Prebuilt packages use the
 # defaults; source builds can narrow them with --no-default-features.
 default = ["remote", "aws", "gcs", "azure", "dynamodb"]
-remote = ["lancedb/remote"]
-aws = ["lancedb/aws"]
-gcs = ["lancedb/gcs"]
-azure = ["lancedb/azure"]
-oss = ["lancedb/oss"]
-dynamodb = ["lancedb/dynamodb"]
-geo = ["lancedb/geo"]
-fp16kernels = ["lancedb/fp16kernels"]
+remote = ["lancedb-sdk/remote"]
+aws = ["lancedb-sdk/aws"]
+gcs = ["lancedb-sdk/gcs"]
+azure = ["lancedb-sdk/azure"]
+oss = ["lancedb-sdk/oss"]
+dynamodb = ["lancedb-sdk/dynamodb"]
+geo = ["lancedb-sdk/geo"]
+fp16kernels = ["lancedb-sdk/fp16kernels"]
 
 [dependencies]
 tokio = { version = "1.23", features = ["rt-multi-thread"] }
 libc = "0.2"
-lancedb = { version = "=0.42.1", default-features = false }
+# rustdoc loads both the bindings and the SDK, so they need distinct extern names.
+lancedb-sdk = { package = "lancedb", version = "=0.42.1", default-features = false }
 # Match the Lance crates used by the published SDK for shared Rust types.
 lance = "=15.0.0"
 lance-io = "=15.0.0"

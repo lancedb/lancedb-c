@@ -18,9 +18,9 @@ use arrow_schema::{ArrowError, DataType, Field, Schema};
 use futures::TryStreamExt;
 use lance::dataset::transaction::UpdateMapEntry;
 use lance::dataset::WriteMode;
-use lancedb::blob::BlobRangeRequest;
-use lancedb::query::{ExecutableQuery, QueryBase};
-use lancedb::table::{
+use lancedb_sdk::blob::BlobRangeRequest;
+use lancedb_sdk::query::{ExecutableQuery, QueryBase};
+use lancedb_sdk::table::{
     AddDataMode, ColumnAlteration, FieldMetadataUpdate, NaNVectorBehavior, NewColumnTransform, Ref,
     WriteOptions,
 };
@@ -124,7 +124,7 @@ pub unsafe extern "C" fn lancedb_table_schema_ipc_file(
                 LanceDBError::Success
             }
             Err(error) => handle_error(
-                &lancedb::error::Error::Arrow { source: error },
+                &lancedb_sdk::error::Error::Arrow { source: error },
                 error_message,
             ),
         },
@@ -187,7 +187,7 @@ unsafe fn publish_blob_array(
         Ok(schema) => schema,
         Err(error) => {
             return handle_error(
-                &lancedb::error::Error::Arrow { source: error },
+                &lancedb_sdk::error::Error::Arrow { source: error },
                 error_message,
             )
         }
@@ -734,11 +734,11 @@ unsafe fn parse_on_columns(
 
 /// Run exactly one SDK merge insert over a schema-bearing reader
 fn execute_merge_insert(
-    table: &lancedb::Table,
+    table: &lancedb_sdk::Table,
     reader: Box<dyn RecordBatchReader + Send>,
     on_columns: &[&str],
     settings: MergeInsertSettings<'_>,
-) -> lancedb::error::Result<lancedb::table::MergeResult> {
+) -> lancedb_sdk::error::Result<lancedb_sdk::table::MergeResult> {
     get_runtime().block_on(async {
         let mut builder = table.merge_insert(on_columns);
 
@@ -1447,7 +1447,10 @@ pub unsafe extern "C" fn lancedb_record_batch_reader_from_arrow(
     let imported_schema = match Schema::try_from(&*schema) {
         Ok(schema) => std::sync::Arc::new(schema),
         Err(e) => {
-            return handle_error(&lancedb::error::Error::Arrow { source: e }, error_message);
+            return handle_error(
+                &lancedb_sdk::error::Error::Arrow { source: e },
+                error_message,
+            );
         }
     };
 
@@ -1461,7 +1464,10 @@ pub unsafe extern "C" fn lancedb_record_batch_reader_from_arrow(
             RecordBatch::from(&struct_array)
         }
         Err(e) => {
-            return handle_error(&lancedb::error::Error::Arrow { source: e }, error_message);
+            return handle_error(
+                &lancedb_sdk::error::Error::Arrow { source: e },
+                error_message,
+            );
         }
     };
 
@@ -2042,7 +2048,7 @@ pub unsafe extern "C" fn lancedb_table_nearest_to(
         }
 
         let batches: Vec<RecordBatch> = query.execute().await?.try_collect().await?;
-        Ok::<Vec<RecordBatch>, lancedb::error::Error>(batches)
+        Ok::<Vec<RecordBatch>, lancedb_sdk::error::Error>(batches)
     }) {
         Ok(batches) => {
             let count = batches.len();
@@ -2080,7 +2086,8 @@ pub unsafe extern "C" fn lancedb_table_nearest_to(
             for (i, batch) in batches.into_iter().enumerate() {
                 // Convert RecordBatch to StructArray first, then to FFI_ArrowArray
                 let struct_array: StructArray = batch.clone().into();
-                let array_data: lancedb::arrow::arrow_data::ArrayData = struct_array.into_data();
+                let array_data: lancedb_sdk::arrow::arrow_data::ArrayData =
+                    struct_array.into_data();
                 let ffi_array = Box::new(arrow_array::ffi::FFI_ArrowArray::new(&array_data));
                 *arrays_ptr.add(i) = Box::into_raw(ffi_array);
             }
@@ -3377,7 +3384,7 @@ pub unsafe extern "C" fn lancedb_table_set_metadata(
         let mut dataset = (*ds.get().await?).clone();
         dataset.update_metadata(entries).await?;
         ds.update(dataset);
-        Ok::<_, lancedb::error::Error>(())
+        Ok::<_, lancedb_sdk::error::Error>(())
     }) {
         Ok(_) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
@@ -3442,7 +3449,7 @@ pub unsafe extern "C" fn lancedb_table_delete_metadata(
         let mut dataset = (*ds.get().await?).clone();
         dataset.update_metadata(entries).await?;
         ds.update(dataset);
-        Ok::<_, lancedb::error::Error>(())
+        Ok::<_, lancedb_sdk::error::Error>(())
     }) {
         Ok(_) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),

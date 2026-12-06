@@ -16,19 +16,19 @@ use arrow_schema::ffi::FFI_ArrowSchema;
 use futures::TryStreamExt;
 use half::f16;
 
-use lancedb::arrow::arrow_data::ArrayData;
-use lancedb::arrow::SendableRecordBatchStream;
-use lancedb::datafusion::logical_expr::Expr;
-use lancedb::index::scalar::{
+use lancedb_sdk::arrow::arrow_data::ArrayData;
+use lancedb_sdk::arrow::SendableRecordBatchStream;
+use lancedb_sdk::datafusion::logical_expr::Expr;
+use lancedb_sdk::index::scalar::{
     BooleanQuery, BoostQuery, FtsQuery, FullTextSearchQuery, MatchQuery, MultiMatchQuery, Occur,
     Operator, PhraseQuery,
 };
-use lancedb::query::{
+use lancedb_sdk::query::{
     ColumnOrdering, ExecutableQuery, HasQuery, Query, QueryBase, QueryFilter, Select, VectorQuery,
 };
-use lancedb::rerankers::rrf::RRFReranker;
-use lancedb::rerankers::NormalizeMethod;
-use lancedb::{ApproxMode, DistanceType, Table};
+use lancedb_sdk::rerankers::rrf::RRFReranker;
+use lancedb_sdk::rerankers::NormalizeMethod;
+use lancedb_sdk::{ApproxMode, DistanceType, Table};
 
 use crate::connection::{get_runtime, LanceDBTable};
 use crate::error::{
@@ -288,7 +288,7 @@ impl StoredQueryVector {
 fn nearest_to_stored(
     query: Query,
     vector: &StoredQueryVector,
-) -> Result<VectorQuery, lancedb::error::Error> {
+) -> Result<VectorQuery, lancedb_sdk::error::Error> {
     match vector {
         StoredQueryVector::F16(values) => query.nearest_to(values.as_slice()),
         StoredQueryVector::F32(values) => query.nearest_to(values.as_slice()),
@@ -306,7 +306,7 @@ fn nearest_to_stored(
 fn add_stored_query_vector(
     query: VectorQuery,
     vector: &StoredQueryVector,
-) -> Result<VectorQuery, lancedb::error::Error> {
+) -> Result<VectorQuery, lancedb_sdk::error::Error> {
     match vector {
         StoredQueryVector::F16(values) => query.add_query_vector(values.as_slice()),
         StoredQueryVector::F32(values) => query.add_query_vector(values.as_slice()),
@@ -1474,7 +1474,7 @@ pub unsafe extern "C" fn lancedb_fts_query_new_multi_match(
     let mut query = match MultiMatchQuery::try_new(text, columns) {
         Ok(query) => query,
         Err(error) => {
-            let error = lancedb::error::Error::from(error);
+            let error = lancedb_sdk::error::Error::from(error);
             return handle_error(&error, error_message);
         }
     };
@@ -1482,7 +1482,7 @@ pub unsafe extern "C" fn lancedb_fts_query_new_multi_match(
         query = match query.try_with_boosts(boosts) {
             Ok(query) => query,
             Err(error) => {
-                let error = lancedb::error::Error::from(error);
+                let error = lancedb_sdk::error::Error::from(error);
                 return handle_error(&error, error_message);
             }
         };
@@ -1756,7 +1756,7 @@ pub unsafe extern "C" fn lancedb_fts_query_with_columns(
     let updated = match (*query).inner.clone().with_columns(&columns) {
         Ok(updated) => updated,
         Err(error) => {
-            let error = lancedb::error::Error::from(error);
+            let error = lancedb_sdk::error::Error::from(error);
             return handle_error(&error, error_message);
         }
     };
@@ -2663,11 +2663,11 @@ fn configured_plain_query(query: &LanceDBQuery) -> Query {
 /// same vector, projection, predicate and tuning options.
 fn configured_vector_query(
     query: &LanceDBVectorQuery,
-) -> Result<VectorQuery, lancedb::error::Error> {
+) -> Result<VectorQuery, lancedb_sdk::error::Error> {
     let mut vectors = query.query_vectors.iter();
     let first = vectors
         .next()
-        .ok_or_else(|| lancedb::error::Error::InvalidInput {
+        .ok_or_else(|| lancedb_sdk::error::Error::InvalidInput {
             message: "query vector is required for vector search".to_string(),
         })?;
     let mut rust_query = nearest_to_stored(query.table.query(), first)?;
@@ -3024,14 +3024,14 @@ pub unsafe extern "C" fn lancedb_vector_query_analyze_plan(
 /// Run the plain query held by `query` and return the stream the SDK started
 fn run_plain_query(
     query: Box<LanceDBQuery>,
-) -> Result<SendableRecordBatchStream, lancedb::error::Error> {
+) -> Result<SendableRecordBatchStream, lancedb_sdk::error::Error> {
     get_runtime().block_on(async move { configured_plain_query(query.as_ref()).execute().await })
 }
 
 /// Run the vector query held by `query` and return the stream the SDK started
 fn run_vector_query(
     query: Box<LanceDBVectorQuery>,
-) -> Result<SendableRecordBatchStream, lancedb::error::Error> {
+) -> Result<SendableRecordBatchStream, lancedb_sdk::error::Error> {
     get_runtime().block_on(async move {
         let rust_query = configured_vector_query(query.as_ref())?;
         rust_query.execute().await
@@ -3231,7 +3231,7 @@ pub unsafe extern "C" fn lancedb_query_result_to_arrow(
 
     match runtime.block_on(async {
         let batches: Vec<RecordBatch> = result_box.inner.try_collect().await?;
-        Ok::<Vec<RecordBatch>, lancedb::error::Error>(batches)
+        Ok::<Vec<RecordBatch>, lancedb_sdk::error::Error>(batches)
     }) {
         Ok(batches) => {
             // An empty result keeps its legacy representation: no batch, no

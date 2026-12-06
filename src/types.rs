@@ -9,10 +9,10 @@ use std::ptr;
 use std::str::FromStr;
 
 use arrow_array::RecordBatchReader;
-use lancedb::connection::LanceFileVersion;
-use lancedb::rerankers::NormalizeMethod;
-use lancedb::table::WriteOptions;
-use lancedb::DistanceType;
+use lancedb_sdk::connection::LanceFileVersion;
+use lancedb_sdk::rerankers::NormalizeMethod;
+use lancedb_sdk::table::WriteOptions;
+use lancedb_sdk::DistanceType;
 
 use crate::expr::LanceDBExpr;
 

@@ -10,13 +10,13 @@ use std::os::raw::{c_char, c_float, c_int};
 use std::ptr;
 use std::time::Duration;
 
-use lancedb::index::scalar::{
+use lancedb_sdk::index::scalar::{
     BTreeIndexBuilder, BitmapIndexBuilder, FtsIndexBuilder, LabelListIndexBuilder,
 };
-use lancedb::index::vector::{
+use lancedb_sdk::index::vector::{
     IvfFlatIndexBuilder, IvfHnswPqIndexBuilder, IvfHnswSqIndexBuilder, IvfPqIndexBuilder,
 };
-use lancedb::index::Index;
+use lancedb_sdk::index::Index;
 
 use crate::connection::{get_runtime, LanceDBTable};
 use crate::error::{
@@ -1118,7 +1118,7 @@ pub unsafe extern "C" fn lancedb_table_optimize(
     let tbl = &(*table).inner;
     let runtime = get_runtime();
 
-    use lancedb::table::{OptimizeAction, OptimizeOptions};
+    use lancedb_sdk::table::{OptimizeAction, OptimizeOptions};
 
     let action = match optimize_type {
         LanceDBOptimizeType::All => OptimizeAction::All,
@@ -1185,7 +1185,9 @@ impl Drop for LanceDBIndexInfo {
 ///
 /// Temporary values stay owned by Rust until the complete C result can be
 /// constructed, so a conversion failure releases them automatically.
-unsafe fn index_info_from_sdk(index: lancedb::index::IndexConfig) -> Result<LanceDBIndexInfo, ()> {
+unsafe fn index_info_from_sdk(
+    index: lancedb_sdk::index::IndexConfig,
+) -> Result<LanceDBIndexInfo, ()> {
     let name = CString::new(index.name).map_err(|_| ())?;
     let index_type = CString::new(index.index_type.to_string()).map_err(|_| ())?;
     let columns = index

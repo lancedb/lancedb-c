@@ -16,7 +16,7 @@
 
 use std::os::raw::{c_char, c_int};
 
-use lancedb::table::{CompactionOptions, Duration, OptimizeAction, OptimizeOptions};
+use lancedb_sdk::table::{CompactionOptions, Duration, OptimizeAction, OptimizeOptions};
 
 use crate::connection::{get_runtime, LanceDBTable};
 use crate::error::{handle_error, set_custom_error_message, LanceDBError};

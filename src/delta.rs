@@ -12,7 +12,7 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 
-use lancedb::table::{DeltaRef, TableDelta};
+use lancedb_sdk::table::{DeltaRef, TableDelta};
 
 use crate::connection::{get_runtime, LanceDBTable};
 use crate::error::{clear_error_message, handle_error, set_invalid_argument_message, LanceDBError};

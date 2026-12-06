@@ -13,7 +13,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 
-use lancedb::table::{
+use lancedb_sdk::table::{
     BranchDiff, CherryPickError, CherryPickErrorCode, CherryPickResult, CherryPickStatus,
     ColumnChange, ColumnSummary, IndexSummary, RowCountSummary,
 };

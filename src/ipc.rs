@@ -18,8 +18,8 @@ use std::sync::Arc;
 use arrow_array::{RecordBatch, RecordBatchReader};
 use arrow_schema::{ArrowError, Schema};
 use futures::TryStreamExt;
-use lancedb::arrow::arrow_ipc::{self, reader::FileReader, writer::FileWriter};
-use lancedb::arrow::SendableRecordBatchStream;
+use lancedb_sdk::arrow::arrow_ipc::{self, reader::FileReader, writer::FileWriter};
+use lancedb_sdk::arrow::SendableRecordBatchStream;
 
 use crate::error::{
     clear_error_message, set_custom_error_message, set_invalid_argument_message, LanceDBError,
@@ -338,7 +338,7 @@ pub unsafe extern "C" fn lancedb_record_batch_reader_from_ipc_file(
 pub(crate) async fn write_ipc_file_from_stream(
     schema: Arc<Schema>,
     mut stream: SendableRecordBatchStream,
-) -> Result<Vec<u8>, lancedb::error::Error> {
+) -> Result<Vec<u8>, lancedb_sdk::error::Error> {
     let mut writer = FileWriter::try_new(Vec::<u8>::new(), &schema)?;
     while let Some(batch) = stream.try_next().await? {
         writer.write(&batch)?;
@@ -390,11 +390,11 @@ mod tests {
     /// a zero-row batch appears without depending on a real query
     struct TestStream {
         schema: Arc<Schema>,
-        batches: std::vec::IntoIter<Result<RecordBatch, lancedb::error::Error>>,
+        batches: std::vec::IntoIter<Result<RecordBatch, lancedb_sdk::error::Error>>,
     }
 
     impl futures::Stream for TestStream {
-        type Item = Result<RecordBatch, lancedb::error::Error>;
+        type Item = Result<RecordBatch, lancedb_sdk::error::Error>;
 
         fn poll_next(
             mut self: Pin<&mut Self>,
@@ -404,7 +404,7 @@ mod tests {
         }
     }
 
-    impl lancedb::arrow::RecordBatchStream for TestStream {
+    impl lancedb_sdk::arrow::RecordBatchStream for TestStream {
         fn schema(&self) -> Arc<Schema> {
             self.schema.clone()
         }
@@ -412,7 +412,7 @@ mod tests {
 
     fn test_stream(
         schema: Arc<Schema>,
-        batches: Vec<Result<RecordBatch, lancedb::error::Error>>,
+        batches: Vec<Result<RecordBatch, lancedb_sdk::error::Error>>,
     ) -> SendableRecordBatchStream {
         Box::pin(TestStream {
             schema,
@@ -460,7 +460,7 @@ mod tests {
                 vec![
                     Ok(test_batch(schema.clone(), &["a"], &[1])),
                     Ok(test_batch(schema, &["b"], &[2])),
-                    Err(lancedb::error::Error::InvalidInput {
+                    Err(lancedb_sdk::error::Error::InvalidInput {
                         message: "synthetic stream failure".to_string(),
                     }),
                 ],
