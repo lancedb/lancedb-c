@@ -203,3 +203,21 @@
    fun:_RNvM*3std3sys4sync4once5futex*4Once4call
    fun:_ZN10lance_file6reader10FileReader13decode_schema17h*E
 }
+
+# glibc keeps the stack of a joined thread in a cache, together with the
+# thread's DTV block, and hands both to a later pthread_create. When the later
+# thread is a runtime worker that is still alive at exit, valgrind reports the
+# DTV as possibly lost (the TCB only holds an interior pointer to it) with the
+# allocation stack of the first, already joined thread - e.g. a test's own
+# std::thread - so the runtime suppressions above do not match it.
+{
+   glibc_thread_dtv_reused_stack
+   Memcheck:Leak
+   match-leak-kinds: possible
+   fun:calloc
+   ...
+   fun:allocate_dtv
+   fun:_dl_allocate_tls
+   ...
+   fun:pthread_create*
+}
