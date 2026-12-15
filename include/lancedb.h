@@ -465,8 +465,8 @@ typedef enum {
     LANCEDB_INDEX_IVF_RQ = 10,
     LANCEDB_INDEX_IVF_HNSW_FLAT = 11,
     LANCEDB_INDEX_FM = 12,
-    LANCEDB_INDEX_UNKNOWN = 99   // An index type unknown to this version of the library. Only
-                                 // reported by lancedb_table_index_stats(); cannot be created
+    LANCEDB_INDEX_UNKNOWN = 99  // An index type unknown to this version of the library. Only
+                                // reported by lancedb_table_index_stats(); cannot be created
 } LanceDBIndexType;
 
 /**
@@ -491,9 +491,9 @@ typedef enum {
     //   number of segments does not grow
     LANCEDB_REINDEX_DEFAULT = 0,
     // Add a new delta segment over the new rows; never touch existing segments
-    LANCEDB_REINDEX_APPEND  = 1,
+    LANCEDB_REINDEX_APPEND = 1,
     // Merge the new rows and the newest num_indices_to_merge segments into one segment
-    LANCEDB_REINDEX_MERGE   = 2,
+    LANCEDB_REINDEX_MERGE = 2,
     // Retrain a vector index on the current data and collapse it to one segment. Other
     // indices have nothing to train; for them it behaves like DEFAULT
     LANCEDB_REINDEX_RETRAIN = 3
@@ -503,9 +503,9 @@ typedef enum {
  * Kind of event reported to a LanceDBIndexProgressCallback
  */
 typedef enum {
-    LANCEDB_INDEX_PROGRESS_STAGE_START = 0,    // A stage started
-    LANCEDB_INDEX_PROGRESS_STAGE_PROGRESS = 1, // Progress within a stage
-    LANCEDB_INDEX_PROGRESS_STAGE_COMPLETE = 2  // A stage completed
+    LANCEDB_INDEX_PROGRESS_STAGE_START = 0,     // A stage started
+    LANCEDB_INDEX_PROGRESS_STAGE_PROGRESS = 1,  // Progress within a stage
+    LANCEDB_INDEX_PROGRESS_STAGE_COMPLETE = 2   // A stage completed
 } LanceDBIndexProgressEvent;
 
 /**
@@ -533,8 +533,7 @@ typedef void (*LanceDBIndexProgressCallback)(
     const char* stage,
     uint64_t value,
     const char* unit,
-    void* user_data
-);
+    void* user_data);
 
 /**
  * Options for lancedb_table_optimize_indices()
@@ -556,19 +555,26 @@ typedef void (*LanceDBIndexProgressCallback)(
  */
 typedef struct {
     LanceDBReindexMode mode;
-    int num_indices_to_merge;                       // MERGE only: newest segments to merge with the new rows. A count above
-                                                    // the number of segments merges them all; -1 behaves like DEFAULT
-    const char* const* index_names;                 // Indices to optimize (NULL = all indices). A non-NULL array with a
-                                                    // zero num_index_names selects no index, so none is optimized, but
-                                                    // Lance can still commit updates to its own index metadata. Names
-                                                    // of indices that do not exist are skipped, and the other named
-                                                    // indices are still optimized
+    int num_indices_to_merge;        // MERGE only: newest segments to merge with the new rows. A count above
+                                     // the number of segments merges them all; -1 behaves like DEFAULT
+    const char* const* index_names;  // Indices to optimize (NULL = all indices). A non-NULL array with a
+                                     // zero num_index_names selects no index, so none is optimized, but
+                                     // Lance can still commit updates to its own index metadata. Names
+                                     // of indices that do not exist are skipped, and the other named
+                                     // indices are still optimized
     size_t num_index_names;
-    const char* const* transaction_property_keys;   // Optional key-value pairs stored in the commit
-    const char* const* transaction_property_values; // Parallel to transaction_property_keys
+    const char* const* transaction_property_keys;    // Optional key-value pairs stored in the commit
+    const char* const* transaction_property_values;  // Parallel to transaction_property_keys
     size_t num_transaction_properties;
-    LanceDBIndexProgressCallback progress_callback; // Optional progress reports (NULL = none)
-    void* progress_user_data;                       // Passed as is to progress_callback
+    // Optional progress reports (NULL = none), a LanceDBIndexProgressCallback. Spelled out,
+    // as the ABI check does not resolve function pointer typedefs
+    void (*progress_callback)(
+        LanceDBIndexProgressEvent event,
+        const char* stage,
+        uint64_t value,
+        const char* unit,
+        void* user_data);
+    void* progress_user_data;  // Passed as is to progress_callback
 } LanceDBOptimizeIndexOptions;
 
 /**
@@ -6787,8 +6793,7 @@ LanceDBOptimizeIndexOptions lancedb_optimize_index_options_default(void);
 LanceDBError lancedb_table_optimize_indices(
     const LanceDBTable* table,
     const LanceDBOptimizeIndexOptions* options,
-    char** error_message
-);
+    char** error_message);
 
 /**
  * Free index list array returned by lancedb_table_list_indices
@@ -6802,10 +6807,10 @@ void lancedb_free_index_list(char** indices, size_t count);
  * Index statistics structure
  */
 typedef struct {
-    size_t num_indexed_rows;     // Rows covered by the index
-    size_t num_unindexed_rows;   // Rows not yet indexed
-    unsigned int num_indices;    // Number of index parts (segments/delta indices, 0 if unknown)
-    LanceDBIndexType index_type; // IVF_PQ, BTREE, FTS, ...
+    size_t num_indexed_rows;      // Rows covered by the index
+    size_t num_unindexed_rows;    // Rows not yet indexed
+    unsigned int num_indices;     // Number of index parts (segments/delta indices, 0 if unknown)
+    LanceDBIndexType index_type;  // IVF_PQ, BTREE, FTS, ...
 } LanceDBIndexStats;
 
 /**

@@ -754,7 +754,7 @@ pub enum LanceDBIndexProgressEvent {
 }
 
 /// Callback reporting the progress of building indices
-pub type LanceDBIndexProgressCallback = unsafe extern "C" fn(
+type LanceDBIndexProgressCallback = unsafe extern "C" fn(
     event: LanceDBIndexProgressEvent,
     stage: *const c_char,
     value: u64,
@@ -833,7 +833,16 @@ pub struct LanceDBOptimizeIndexOptions {
     pub transaction_property_values: *const *const c_char,
     pub num_transaction_properties: usize,
     /// Optional callback reporting the progress of the index build (NULL = no reports)
-    pub progress_callback: Option<LanceDBIndexProgressCallback>,
+    // Spelled out, as the ABI check does not resolve type aliases in the public structs
+    pub progress_callback: Option<
+        unsafe extern "C" fn(
+            event: LanceDBIndexProgressEvent,
+            stage: *const c_char,
+            value: u64,
+            unit: *const c_char,
+            user_data: *mut c_void,
+        ),
+    >,
     /// Passed as is to `progress_callback`
     pub progress_user_data: *mut c_void,
 }

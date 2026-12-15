@@ -2329,7 +2329,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Connection - table operations with inv
     // of blobs. The SDK wraps that error, and it keeps its own error code instead of the
     // one of a generic lance failure
     auto blob = arrow::field("value", arrow::large_binary(), true,
-        arrow::key_value_metadata({"lance-encoding:blob"}, {"true"}));
+                             arrow::key_value_metadata({"lance-encoding:blob"}, {"true"}));
     auto map_type = std::make_shared<arrow::MapType>(
         arrow::field("key", arrow::utf8(), false), blob);
     auto schema = arrow::schema({arrow::field("data", map_type)});
@@ -2344,7 +2344,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Connection - table operations with inv
     options.write_options = &write_options;
     LanceDBTable* table = nullptr;
     const LanceDBError result = lancedb_table_create_with_options(db, "map_of_blobs",
-        reinterpret_cast<FFI_ArrowSchema*>(&c_schema), nullptr, &options, &table, &error_message);
+                                                                  reinterpret_cast<FFI_ArrowSchema*>(&c_schema), nullptr, &options, &table, &error_message);
     if (c_schema.release != nullptr) {
       c_schema.release(&c_schema);
     }

@@ -94,8 +94,8 @@ void write_rows(
   // create sample data using arrow builders
   arrow::StringBuilder key_builder;
   arrow::FixedSizeListBuilder data_builder(arrow::default_memory_pool(),
-      std::make_unique<arrow::FloatBuilder>(),
-      dimensions);
+                                           std::make_unique<arrow::FloatBuilder>(),
+                                           dimensions);
   arrow::StringBuilder tag1_builder, tag2_builder, tag3_builder;
   for (int i = start_index; i < start_index + num_rows; i++) {
     // key column
@@ -103,7 +103,7 @@ void write_rows(
     // vector data column
     auto list_builder = static_cast<arrow::FloatBuilder*>(data_builder.value_builder());
     for (size_t j = 0; j < dimensions; j++) {
-      list_builder->Append(static_cast<float>(rand()%100)).ok();
+      list_builder->Append(static_cast<float>(rand() % 100)).ok();
     }
     data_builder.Append().ok();
     // tag columns
@@ -129,9 +129,10 @@ void write_rows(
   }
   LanceDBRecordBatchReader* batch_reader;
   if (const LanceDBError error = lancedb_record_batch_reader_from_arrow(
-        reinterpret_cast<FFI_ArrowArray*>(&c_array),
-        reinterpret_cast<FFI_ArrowSchema*>(&c_batch_schema),
-        &batch_reader, nullptr); error == LANCEDB_SUCCESS) {
+          reinterpret_cast<FFI_ArrowArray*>(&c_array),
+          reinterpret_cast<FFI_ArrowSchema*>(&c_batch_schema),
+          &batch_reader, nullptr);
+      error == LANCEDB_SUCCESS) {
     // add data to table
     if (const LanceDBError result = lancedb_table_add(tbl, batch_reader, nullptr); result != LANCEDB_SUCCESS) {
       std::cerr << "failed to write record batch to table, error: " << lancedb_error_to_message(result) << std::endl;
@@ -157,10 +158,10 @@ void print_index_stats(const LanceDBTable* tbl, const char* index_name) {
     std::cerr << "failed to get stats of index: " << index_name << ", error: " << lancedb_error_to_message(result) << std::endl;
     return;
   }
-  std::cout << "index: " << index_name << " type: " << stats.index_type <<
-    ", segments: " << stats.num_indices <<
-    ", indexed rows: " << stats.num_indexed_rows <<
-    ", unindexed rows: " << stats.num_unindexed_rows << std::endl;
+  std::cout << "index: " << index_name << " type: " << stats.index_type
+            << ", segments: " << stats.num_indices
+            << ", indexed rows: " << stats.num_indexed_rows
+            << ", unindexed rows: " << stats.num_unindexed_rows << std::endl;
 }
 
 int main() {
@@ -356,8 +357,9 @@ int main() {
   reindex_options.transaction_property_values = property_values;
   reindex_options.num_transaction_properties = 1;
   if (const LanceDBError result = lancedb_table_optimize_indices(tbl, &reindex_options, &error_message); result != LANCEDB_SUCCESS) {
-    std::cerr << "failed to append to the vector index, error: '" << lancedb_error_to_message(result) <<
-      "' message: " << std::endl << error_message << std::endl;
+    std::cerr << "failed to append to the vector index, error: '" << lancedb_error_to_message(result) << "' message: "
+              << std::endl
+              << error_message << std::endl;
     lancedb_free_string(error_message);
   } else {
     std::cout << "appended a delta to the vector index" << std::endl;

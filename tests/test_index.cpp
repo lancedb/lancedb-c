@@ -839,7 +839,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Table Optimize", "[index]") {
     LanceDBScalarIndexConfig config = {.replace = 0};
     char* error_message = nullptr;
     REQUIRE(lancedb_table_create_scalar_index(
-        table, columns, 1, LANCEDB_INDEX_BTREE, &config, &error_message) == LANCEDB_SUCCESS);
+                table, columns, 1, LANCEDB_INDEX_BTREE, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
 
     char** indices = nullptr;
@@ -1236,7 +1236,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Optimize Scalar Indices", "[index]") {
   LanceDBScalarIndexConfig config = {.replace = 0};
   char* error_message = nullptr;
   REQUIRE(lancedb_table_create_scalar_index(
-      table, columns, 1, LANCEDB_INDEX_BTREE, &config, &error_message) == LANCEDB_SUCCESS);
+              table, columns, 1, LANCEDB_INDEX_BTREE, &config, &error_message) == LANCEDB_SUCCESS);
   REQUIRE(error_message == nullptr);
 
   char** indices = nullptr;
@@ -1396,7 +1396,6 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Optimize Indices Progress", "[index]")
   lancedb_table_free(table);
 }
 
-
 TEST_CASE_METHOD(LanceDBFixture, "LanceDB Index - invalid arguments", "[index]") {
   const std::string table_name = "index_invalid_args_test";
   LanceDBTable* table = create_table_with_data(table_name, 20, 0);
@@ -1425,7 +1424,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Index - invalid arguments", "[index]")
     REQUIRE(lancedb_table_create_scalar_index(
         table, columns, 1, LANCEDB_INDEX_IVF_FLAT, &config, nullptr) == LANCEDB_INVALID_ARGUMENT);
     REQUIRE(lancedb_table_create_scalar_index(
-        table, columns, 1, LANCEDB_INDEX_IVF_SQ, &config, nullptr) == LANCEDB_INVALID_ARGUMENT);
+                table, columns, 1, LANCEDB_INDEX_IVF_SQ, &config, nullptr) == LANCEDB_INVALID_ARGUMENT);
   }
 
   SECTION("Scalar index of every supported type") {
@@ -1438,7 +1437,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Index - invalid arguments", "[index]")
     REQUIRE(error_message == nullptr);
     // FM is a substring search index over a string column
     REQUIRE(lancedb_table_create_scalar_index(
-        table, columns, 1, LANCEDB_INDEX_FM, &config, &error_message) == LANCEDB_SUCCESS);
+                table, columns, 1, LANCEDB_INDEX_FM, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
     // Only the scalar index types are supported, AUTO is not one of them
     REQUIRE(lancedb_table_create_scalar_index(
@@ -1633,7 +1632,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB C enum inputs are validated", "[index]
     for (const int mode : invalid_reindex_modes) {
       char* error_message = nullptr;
       REQUIRE(lancedb_test_optimize_indices_with_mode(
-          table, mode, &error_message) == LANCEDB_INVALID_ARGUMENT);
+                  table, mode, &error_message) == LANCEDB_INVALID_ARGUMENT);
       REQUIRE(error_message != nullptr);
       lancedb_free_string(error_message);
     }

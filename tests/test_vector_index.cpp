@@ -466,32 +466,32 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Index - explicit tuning paramet
   SECTION("IVF_SQ index with all the tuning parameters") {
     char* error_message = nullptr;
     REQUIRE(lancedb_table_create_vector_index(
-        table, columns, 1, LANCEDB_INDEX_IVF_SQ, &config, &error_message) == LANCEDB_SUCCESS);
+                table, columns, 1, LANCEDB_INDEX_IVF_SQ, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
   }
 
   SECTION("IVF_RQ index with all the tuning parameters") {
     char* error_message = nullptr;
     REQUIRE(lancedb_table_create_vector_index(
-        table, columns, 1, LANCEDB_INDEX_IVF_RQ, &config, &error_message) == LANCEDB_SUCCESS);
+                table, columns, 1, LANCEDB_INDEX_IVF_RQ, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
   }
 
   SECTION("IVF_HNSW_FLAT index with all the tuning parameters") {
     char* error_message = nullptr;
     REQUIRE(lancedb_table_create_vector_index(
-        table, columns, 1, LANCEDB_INDEX_IVF_HNSW_FLAT, &config, &error_message) == LANCEDB_SUCCESS);
+                table, columns, 1, LANCEDB_INDEX_IVF_HNSW_FLAT, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
   }
 
   SECTION("Vector index of every type with the default configuration") {
     for (const LanceDBIndexType index_type : {
-        LANCEDB_INDEX_IVF_FLAT, LANCEDB_INDEX_IVF_SQ, LANCEDB_INDEX_IVF_PQ, LANCEDB_INDEX_IVF_RQ,
-        LANCEDB_INDEX_IVF_HNSW_PQ, LANCEDB_INDEX_IVF_HNSW_SQ, LANCEDB_INDEX_IVF_HNSW_FLAT}) {
+             LANCEDB_INDEX_IVF_FLAT, LANCEDB_INDEX_IVF_SQ, LANCEDB_INDEX_IVF_PQ, LANCEDB_INDEX_IVF_RQ,
+             LANCEDB_INDEX_IVF_HNSW_PQ, LANCEDB_INDEX_IVF_HNSW_SQ, LANCEDB_INDEX_IVF_HNSW_FLAT}) {
       CAPTURE(index_type);
       char* error_message = nullptr;
       REQUIRE(lancedb_table_create_vector_index(
-          table, columns, 1, index_type, nullptr, &error_message) == LANCEDB_SUCCESS);
+                  table, columns, 1, index_type, nullptr, &error_message) == LANCEDB_SUCCESS);
       REQUIRE(error_message == nullptr);
     }
   }
@@ -512,7 +512,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Index - explicit tuning paramet
     REQUIRE(lancedb_table_create_vector_index(
         table, columns, 1, LANCEDB_INDEX_BTREE, &config, nullptr) != LANCEDB_SUCCESS);
     REQUIRE(lancedb_table_create_vector_index(
-        table, columns, 1, LANCEDB_INDEX_FM, &config, nullptr) == LANCEDB_INVALID_ARGUMENT);
+                table, columns, 1, LANCEDB_INDEX_FM, &config, nullptr) == LANCEDB_INVALID_ARGUMENT);
   }
 
   lancedb_table_free(table);
@@ -797,18 +797,17 @@ static constexpr int REINDEX_NUM_PARTITIONS = 4;
 static void create_vector_index(LanceDBTable* table, LanceDBIndexType index_type = LANCEDB_INDEX_IVF_PQ) {
   const char* columns[] = {"data"};
   LanceDBVectorIndexConfig config = {
-    .num_partitions = REINDEX_NUM_PARTITIONS,
-    .num_sub_vectors = 2,
-    .max_iterations = -1,
-    // Lance trains fewer partitions than requested when the table holds less than
-    // sample_rate vectors per partition, so keep the rate low enough for the test tables
-    .sample_rate = 32.0f,
-    .distance_type = LANCEDB_DISTANCE_L2,
-    .replace = 0
-  };
+      .num_partitions = REINDEX_NUM_PARTITIONS,
+      .num_sub_vectors = 2,
+      .max_iterations = -1,
+      // Lance trains fewer partitions than requested when the table holds less than
+      // sample_rate vectors per partition, so keep the rate low enough for the test tables
+      .sample_rate = 32.0f,
+      .distance_type = LANCEDB_DISTANCE_L2,
+      .replace = 0};
   char* error_message = nullptr;
   REQUIRE(lancedb_table_create_vector_index(
-      table, columns, 1, index_type, &config, &error_message) == LANCEDB_SUCCESS);
+              table, columns, 1, index_type, &config, &error_message) == LANCEDB_SUCCESS);
   REQUIRE(error_message == nullptr);
 }
 
@@ -818,7 +817,7 @@ static void create_btree_index(LanceDBTable* table) {
   LanceDBScalarIndexConfig config = {.replace = 0};
   char* error_message = nullptr;
   REQUIRE(lancedb_table_create_scalar_index(
-      table, columns, 1, LANCEDB_INDEX_BTREE, &config, &error_message) == LANCEDB_SUCCESS);
+              table, columns, 1, LANCEDB_INDEX_BTREE, &config, &error_message) == LANCEDB_SUCCESS);
   REQUIRE(error_message == nullptr);
 }
 
@@ -976,7 +975,6 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Optimize Indices", "[vector_index]") {
 
     lancedb_table_free(table);
   }
-
 }
 
 TEST_CASE_METHOD(LanceDBFixture, "LanceDB Optimize Indices Options", "[vector_index]") {
