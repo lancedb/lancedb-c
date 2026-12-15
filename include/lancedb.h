@@ -4566,12 +4566,10 @@ typedef struct {
  * its own max_expansions budget.
  *
  * Embedded LanceDB rejects a MultiMatch that resolves to ListElement documents,
- * including a single-column or nested MultiMatch. Lance reports the rejection as
- * its internal Error::NotSupported; the pinned SDK wraps that variant as
- * Error::Lance, so the C status is LANCEDB_LANCE with the "MultiMatch does not
- * support ListElement document granularity" diagnostic, not
- * LANCEDB_NOT_SUPPORTED. That is an embedded dataset-scanner check and is
- * separate from the MemWAL routing limits below.
+ * including a single-column or nested MultiMatch, with LANCEDB_NOT_SUPPORTED and
+ * the "MultiMatch does not support ListElement document granularity" diagnostic.
+ * That is an embedded dataset-scanner check and is separate from the MemWAL
+ * routing limits below.
  *
  * The constructor validates representation only and leaves semantics to the
  * SDK. A nonzero boost count that differs from the column count fails here with
@@ -6778,10 +6776,9 @@ LanceDBOptimizeIndexOptions lancedb_optimize_index_options_default(void);
  * @return LANCEDB_SUCCESS on success,
  *         LANCEDB_INVALID_ARGUMENT for a mode outside LanceDBReindexMode, or a bad count
  *         or array combination,
- *         LANCEDB_NOT_SUPPORTED on a remote table,
- *         LANCEDB_LANCE if Lance fails to optimize an index, including when it does not
- *         support the mode for that index, for example a legacy-format index that can
- *         only be retrained,
+ *         LANCEDB_NOT_SUPPORTED on a remote table, or if Lance does not support the mode
+ *         for an index, for example a legacy-format index that cannot be optimized
+ *         incrementally,
  *         other error codes on failure
  *
  * If error_message is provided and an error occurs, the caller must free

@@ -2324,6 +2324,37 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Connection - table operations with inv
     }
   }
 
+  SECTION("Storing data that Lance does not support should fail") {
+    // lance stores blobs only in the top level, in structs and in lists, and rejects a map
+    // of blobs. The SDK wraps that error, and it keeps its own error code instead of the
+    // one of a generic lance failure
+    auto blob = arrow::field("value", arrow::large_binary(), true,
+        arrow::key_value_metadata({"lance-encoding:blob"}, {"true"}));
+    auto map_type = std::make_shared<arrow::MapType>(
+        arrow::field("key", arrow::utf8(), false), blob);
+    auto schema = arrow::schema({arrow::field("data", map_type)});
+
+    struct ArrowSchema c_schema;
+    REQUIRE(arrow::ExportSchema(*schema, &c_schema).ok());
+    LanceDBWriteOptions write_options = {};
+    write_options.set_fields = LANCEDB_WRITE_OPTIONS_DATA_STORAGE_VERSION;
+    write_options.data_storage_version = "2.2";  // the first version that rejects it
+    LanceDBCreateTableOptions options = {};
+    options.mode = LANCEDB_CREATE_TABLE_MODE_CREATE;
+    options.write_options = &write_options;
+    LanceDBTable* table = nullptr;
+    const LanceDBError result = lancedb_table_create_with_options(db, "map_of_blobs",
+        reinterpret_cast<FFI_ArrowSchema*>(&c_schema), nullptr, &options, &table, &error_message);
+    if (c_schema.release != nullptr) {
+      c_schema.release(&c_schema);
+    }
+    REQUIRE(error_message != nullptr);
+    INFO(error_message);
+    REQUIRE(result == LANCEDB_NOT_SUPPORTED);
+    REQUIRE(table == nullptr);
+    lancedb_free_string(error_message);
+  }
+
   SECTION("Opening a table that cannot be loaded should fail") {
     const std::string table_name = "corrupted_table";
     create_empty_table(table_name);

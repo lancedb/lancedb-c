@@ -961,9 +961,8 @@ unsafe fn build_optimize_options(
 /// - `LANCEDB_SUCCESS` if the indices were optimized
 /// - `LANCEDB_INVALID_ARGUMENT` for a mode outside `LanceDBReindexMode`, or a bad count
 ///   or array combination
-/// - `LANCEDB_NOT_SUPPORTED` on a remote table
-/// - `LANCEDB_LANCE` if Lance fails to optimize an index, including when it does not
-///   support the mode for that index
+/// - `LANCEDB_NOT_SUPPORTED` on a remote table, or if Lance does not support the mode for
+///   an index
 /// - Other error codes on failure
 #[no_mangle]
 pub unsafe extern "C" fn lancedb_table_optimize_indices(

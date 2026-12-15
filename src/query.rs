@@ -1412,10 +1412,9 @@ pub unsafe extern "C" fn lancedb_fts_query_new_match(
 /// embedded planner runs.
 ///
 /// Embedded LanceDB rejects a MultiMatch that resolves to ListElement
-/// documents, including single-column and nested cases. Lance's internal
-/// `Error::NotSupported` is wrapped by the pinned SDK as `Error::Lance`, so the
-/// C status is `LANCEDB_LANCE` with the "MultiMatch does not support
-/// ListElement document granularity" diagnostic, not `LANCEDB_NOT_SUPPORTED`.
+/// documents, including single-column and nested cases, with
+/// `LANCEDB_NOT_SUPPORTED` and the "MultiMatch does not support ListElement
+/// document granularity" diagnostic.
 /// A MemWAL LSM full-text query first requires an unenforced primary
 /// key (`LANCEDB_INVALID_INPUT` when absent), then requires the whole full-text
 /// tree to name one explicit column whose FTS index the write spec maintains
