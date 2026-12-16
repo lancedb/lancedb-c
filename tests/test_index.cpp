@@ -212,8 +212,9 @@ static void check_scalar_index(LanceDBTable* table, const char* column, const ch
 
 TEST_CASE_METHOD(LanceDBFixture, "LanceDB ZoneMap, NGram and Bloom filter indexes", "[index]") {
   constexpr int rows = 20;
+  // Three-digit suffixes let the NGram filter look up an alphanumeric trigram.
   auto table = std::unique_ptr<LanceDBTable, decltype(&lancedb_table_free)>(
-      create_table_with_data("scalar_index_kinds", rows, 0), lancedb_table_free);
+      create_table_with_data("scalar_index_kinds", rows, 100), lancedb_table_free);
   const char* column = "key";
   LanceDBIndexOptions options = lancedb_index_options_default();
 
@@ -221,7 +222,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB ZoneMap, NGram and Bloom filter indexe
     REQUIRE(lancedb_table_create_scalar_index(table.get(), &column, 1, LANCEDB_INDEX_ZONE_MAP,
                                               nullptr, nullptr) == LANCEDB_SUCCESS);
     check_scalar_index(table.get(), column, "key_idx", LANCEDB_INDEX_ZONE_MAP, "ZONEMAP", rows,
-                       "key >= 'key_17' AND key < 'key_18'", "key_17");
+                       "key >= 'key_117' AND key < 'key_118'", "key_117");
   }
 
   SECTION("Named NGram through the generic entry point") {
@@ -229,7 +230,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB ZoneMap, NGram and Bloom filter indexe
     REQUIRE(lancedb_table_create_index(table.get(), &column, 1, LANCEDB_INDEX_N_GRAM, &options,
                                        nullptr) == LANCEDB_SUCCESS);
     check_scalar_index(table.get(), column, options.name, LANCEDB_INDEX_N_GRAM, "NGRAM", rows,
-                       "contains(key, 'y_17')", "key_17");
+                       "contains(key, '117')", "key_117");
   }
 
   SECTION("Bloom filter with explicit parameters") {
@@ -242,7 +243,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB ZoneMap, NGram and Bloom filter indexe
                 table.get(), &column, 1, LANCEDB_INDEX_BLOOM_FILTER, &options, &scalar_options,
                 nullptr) == LANCEDB_SUCCESS);
     check_scalar_index(table.get(), column, options.name, LANCEDB_INDEX_BLOOM_FILTER,
-                       "BLOOM_FILTER", rows, "key = 'key_17'", "key_17");
+                       "BLOOM_FILTER", rows, "key = 'key_117'", "key_117");
   }
 }
 
@@ -1612,6 +1613,18 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Index - invalid arguments", "[index]")
     REQUIRE(lancedb_table_create_scalar_index(
                 table, columns, 1, LANCEDB_INDEX_FM, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
+
+    const LanceDBIndexInfo* indices = nullptr;
+    size_t count = 0;
+    REQUIRE(lancedb_table_list_indices_info(table, &indices, &count, &error_message) ==
+            LANCEDB_SUCCESS);
+    REQUIRE(error_message == nullptr);
+    REQUIRE(indices != nullptr);
+    CHECK(std::any_of(indices, indices + count, [](const LanceDBIndexInfo& info) {
+      return info.index_type != nullptr && std::string(info.index_type) == "FM";
+    }));
+    lancedb_free_index_info(indices, count);
+
     // Only the scalar index types are supported, AUTO is not one of them
     REQUIRE(lancedb_table_create_scalar_index(
         table, columns, 1, LANCEDB_INDEX_AUTO, &config, nullptr) == LANCEDB_INVALID_ARGUMENT);
