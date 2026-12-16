@@ -435,6 +435,17 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Index - explicit tuning paramet
     .replace = 1
   };
 
+  auto check_listed_index_type = [table](const char* expected_type) {
+    const LanceDBIndexInfo* indices = nullptr;
+    size_t count = 0;
+    REQUIRE(lancedb_table_list_indices_info(table, &indices, &count, nullptr) == LANCEDB_SUCCESS);
+    REQUIRE(count == 1);
+    REQUIRE(indices != nullptr);
+    REQUIRE(indices[0].index_type != nullptr);
+    CHECK(std::string(indices[0].index_type) == expected_type);
+    lancedb_free_index_info(indices, count);
+  };
+
   SECTION("IVF_FLAT index with all the tuning parameters") {
     char* error_message = nullptr;
     REQUIRE(lancedb_table_create_vector_index(
@@ -468,6 +479,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Index - explicit tuning paramet
     REQUIRE(lancedb_table_create_vector_index(
                 table, columns, 1, LANCEDB_INDEX_IVF_SQ, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
+    check_listed_index_type("IVF_SQ");
   }
 
   SECTION("IVF_RQ index with all the tuning parameters") {
@@ -475,6 +487,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Index - explicit tuning paramet
     REQUIRE(lancedb_table_create_vector_index(
                 table, columns, 1, LANCEDB_INDEX_IVF_RQ, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
+    check_listed_index_type("IVF_RQ");
   }
 
   SECTION("IVF_HNSW_FLAT index with all the tuning parameters") {
@@ -482,6 +495,7 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Vector Index - explicit tuning paramet
     REQUIRE(lancedb_table_create_vector_index(
                 table, columns, 1, LANCEDB_INDEX_IVF_HNSW_FLAT, &config, &error_message) == LANCEDB_SUCCESS);
     REQUIRE(error_message == nullptr);
+    check_listed_index_type("IVF_HNSW_FLAT");
   }
 
   SECTION("Vector index of every type with the default configuration") {

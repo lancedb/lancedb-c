@@ -106,9 +106,9 @@ remain. Without ``remote`` the library cannot produce ``LANCEDB_HTTP`` or
 ``LANCEDB_RETRY``, because the SDK does not define those error variants; both
 codes keep their values for source compatibility.
 
-``geo`` is what builds an RTree index natively; the C index-type enumeration has
-no RTree entry yet, so enabling ``geo`` alone does not expose that index type to
-C callers.
+Native ``LANCEDB_INDEX_R_TREE`` creation uses the Lance ``geo`` feature, which
+is enabled by the direct Lance dependency's defaults. The Rust SDK handles
+remote R-tree creation according to server support.
 
 fp16 kernels
 ------------
