@@ -170,6 +170,7 @@ pub(crate) fn error_to_error_code(error: &lancedb_sdk::error::Error) -> LanceDBE
                 lance::Error::NotFound { .. } => LanceDBError::NotFound,
                 lance::Error::IndexNotFound { .. } => LanceDBError::IndexNotFound,
                 lance::Error::Namespace { .. } => LanceDBError::Namespace,
+                lance::Error::NotSupported { .. } => LanceDBError::NotSupported,
                 _ => LanceDBError::Lance,
             };
             not_found_from_message(&message)

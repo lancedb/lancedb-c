@@ -4734,6 +4734,7 @@ version = "0.0.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "async-trait",
  "datafusion-functions-json",
  "futures",
  "half",

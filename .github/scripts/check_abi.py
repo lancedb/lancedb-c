@@ -314,6 +314,8 @@ ENUM_PREFIXES = {
     "LanceDBFtsOccur": "LANCEDB_FTS_OCCUR_",
     "LanceDBNormalizeMethod": "LANCEDB_NORMALIZE_",
     "LanceDBIndexType": "LANCEDB_INDEX_",
+    "LanceDBReindexMode": "LANCEDB_REINDEX_",
+    "LanceDBIndexProgressEvent": "LANCEDB_INDEX_PROGRESS_",
     "LanceDBOptimizeType": "LANCEDB_OPTIMIZE_",
     "LanceDBBinaryOp": "LANCEDB_BINARY_OP_",
     "LanceDBCreateTableMode": "LANCEDB_CREATE_TABLE_MODE_",
@@ -398,6 +400,7 @@ FIELD_EXCEPTIONS: Dict[Tuple[str, str], Allow] = {
     ("LanceDBFtsMultiMatchOptions", "term_operator"): Allow(enum_int="LanceDBFtsOperator"),
     ("LanceDBFtsClause", "occur"): Allow(enum_int="LanceDBFtsOccur"),
     ("LanceDBVectorIndexConfig", "distance_type"): Allow(enum_int="LanceDBDistanceType"),
+    ("LanceDBOptimizeIndexOptions", "mode"): Allow(enum_int="LanceDBReindexMode"),
     ("LanceDBBranchSource", "kind"): Allow(enum_int="LanceDBBranchSourceKind"),
     ("LanceDBDeltaRef", "kind"): Allow(enum_int="LanceDBDeltaRefType"),
 }
