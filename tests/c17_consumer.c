@@ -32,9 +32,9 @@ static void release_arrow_array(struct ArrowArray* array) {
   array->release = NULL;
 }
 
-/* Build a two-row table with one text column. The phrase checks need a real
- * table, but the vector and hybrid paths are covered by the C++ FTS tests. */
-static int create_phrase_table(LanceDBConnection* connection, LanceDBTable** table_out) {
+/* Build a two-row table with one text column for the index and query checks. */
+static int create_text_table(
+    LanceDBConnection* connection, const char* name, LanceDBTable** table_out) {
   const char text[] = "alpha betagamma";
   const int32_t text_offsets[] = {0, 10, 15};
 
@@ -100,10 +100,10 @@ static int create_phrase_table(LanceDBConnection* connection, LanceDBTable** tab
   if (status != LANCEDB_SUCCESS || reader == NULL || error_message != NULL) {
     lancedb_free_string(error_message);
     lancedb_record_batch_reader_free(reader);
-    return fail("creating the C17 phrase table reader failed");
+    return fail("creating the C17 text table reader failed");
   }
 
-  status = lancedb_table_create(connection, "phrase_query_test",
+  status = lancedb_table_create(connection, name,
                                 (const FFI_ArrowSchema*)&schema, reader,
                                 table_out, &error_message);
   if (status != LANCEDB_SUCCESS || *table_out == NULL || error_message != NULL) {
@@ -112,7 +112,43 @@ static int create_phrase_table(LanceDBConnection* connection, LanceDBTable** tab
       lancedb_table_free(*table_out);
       *table_out = NULL;
     }
-    return fail("creating the C17 phrase table failed");
+    return fail("creating the C17 text table failed");
+  }
+  return 0;
+}
+
+static int run_scalar_index_case(LanceDBConnection* connection) {
+  LanceDBTable* table = NULL;
+  if (create_text_table(connection, "scalar_index_test", &table) != 0) {
+    return 1;
+  }
+
+  const char* columns[] = {"text"};
+  LanceDBIndexOptions options = lancedb_index_options_default();
+  options.name = "text_membership";
+  LanceDBScalarIndexOptions scalar_options = lancedb_scalar_index_options_default();
+  scalar_options.train = 0;
+  scalar_options.bloom_filter_number_of_items = 2;
+  scalar_options.has_bloom_filter_number_of_items = true;
+  scalar_options.bloom_filter_probability = 0.01;
+
+  char* error_message = NULL;
+  const LanceDBError status = lancedb_table_create_index_with_scalar_options(
+      table, columns, 1, LANCEDB_INDEX_BLOOM_FILTER, &options, &scalar_options, &error_message);
+  if (status != LANCEDB_SUCCESS || error_message != NULL) {
+    fprintf(stderr, "creating the C17 Bloom filter index failed: %s\n",
+            error_message != NULL ? error_message : "no error message");
+    lancedb_free_string(error_message);
+    lancedb_table_free(table);
+    return 1;
+  }
+
+  LanceDBIndexStats stats = {0};
+  const LanceDBError stats_status = lancedb_table_index_stats(table, options.name, &stats, NULL);
+  lancedb_table_free(table);
+  if (stats_status != LANCEDB_SUCCESS || stats.index_type != LANCEDB_INDEX_BLOOM_FILTER ||
+      stats.num_indexed_rows != 0 || stats.num_unindexed_rows != 2) {
+    return fail("the C17 Bloom filter index must be created without training");
   }
   return 0;
 }
@@ -183,7 +219,7 @@ static int run_fts_query_cases(LanceDBConnection* connection) {
   LanceDBQuery* second = NULL;
   size_t rows = 0;
 
-  if (create_phrase_table(connection, &table) != 0) {
+  if (create_text_table(connection, "phrase_query_test", &table) != 0) {
     result = 1;
     goto cleanup;
   }
@@ -1464,7 +1500,7 @@ int main(int argc, char** argv) {
     return fail("an explicit zero interval must report strong consistency");
   }
 
-  if (run_fts_query_cases(connection) != 0) {
+  if (run_scalar_index_case(connection) != 0 || run_fts_query_cases(connection) != 0) {
     lancedb_connection_free(connection);
     return 1;
   }

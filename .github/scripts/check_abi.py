@@ -367,6 +367,10 @@ FUNCTION_EXCEPTIONS: Dict[Tuple[str, str], Allow] = {
         "lancedb_table_create_index_with_builder_options",
         "index_type",
     ): Allow(enum_int="LanceDBIndexType"),
+    (
+        "lancedb_table_create_index_with_scalar_options",
+        "index_type",
+    ): Allow(enum_int="LanceDBIndexType"),
     ("lancedb_table_create_vector_index", "index_type"): Allow(enum_int="LanceDBIndexType"),
     ("lancedb_table_create_scalar_index", "index_type"): Allow(enum_int="LanceDBIndexType"),
     ("lancedb_table_optimize", "optimize_type"): Allow(enum_int="LanceDBOptimizeType"),

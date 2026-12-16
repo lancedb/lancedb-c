@@ -15,7 +15,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use lance::index::IndexBuildProgress;
 use lancedb_sdk::index::scalar::{
-    BTreeIndexBuilder, BitmapIndexBuilder, FmIndexBuilder, FtsIndexBuilder, LabelListIndexBuilder,
+    BTreeIndexBuilder, BitmapIndexBuilder, BloomFilterIndexBuilder, FmIndexBuilder,
+    FtsIndexBuilder, LabelListIndexBuilder, NGramIndexBuilder, RTreeIndexBuilder,
+    ZoneMapIndexBuilder,
 };
 use lancedb_sdk::index::vector::{
     IvfFlatIndexBuilder, IvfHnswFlatIndexBuilder, IvfHnswPqIndexBuilder, IvfHnswSqIndexBuilder,
@@ -48,6 +50,10 @@ pub enum LanceDBIndexType {
     IvfRq = 10,
     IvfHnswFlat = 11,
     Fm = 12,
+    ZoneMap = 13,
+    NGram = 14,
+    BloomFilter = 15,
+    RTree = 16,
     /// An index type this version of the bindings does not know. Only reported by the
     /// index stats, it cannot be created
     Unknown = 99,
@@ -67,9 +73,12 @@ impl From<IndexType> for LanceDBIndexType {
             IndexType::Bitmap => Self::Bitmap,
             IndexType::LabelList => Self::LabelList,
             IndexType::Fm => Self::Fm,
+            IndexType::ZoneMap => Self::ZoneMap,
+            IndexType::NGram => Self::NGram,
+            IndexType::BloomFilter => Self::BloomFilter,
+            IndexType::RTree => Self::RTree,
             IndexType::FTS => Self::FTS,
-            // the SDK also reports index types these bindings cannot create
-            _ => Self::Unknown,
+            IndexType::Custom(_) | IndexType::Unknown => Self::Unknown,
         }
     }
 }
@@ -108,6 +117,10 @@ impl LanceDBIndexType {
             10 => Some(Self::IvfRq),
             11 => Some(Self::IvfHnswFlat),
             12 => Some(Self::Fm),
+            13 => Some(Self::ZoneMap),
+            14 => Some(Self::NGram),
+            15 => Some(Self::BloomFilter),
+            16 => Some(Self::RTree),
             _ => None,
         }
     }
@@ -279,6 +292,36 @@ pub extern "C" fn lancedb_index_options_default() -> LanceDBIndexOptions {
     LanceDBIndexOptions::default()
 }
 
+/// Extra scalar tuning and SDK builder choices for index creation
+#[repr(C)]
+pub struct LanceDBScalarIndexOptions {
+    pub train: c_int,
+    pub exist_ok: c_int,
+    pub bloom_filter_number_of_items: u64,
+    pub bloom_filter_probability: f64,
+    pub rtree_page_size: i64,
+    pub has_bloom_filter_number_of_items: bool,
+}
+
+impl Default for LanceDBScalarIndexOptions {
+    fn default() -> Self {
+        Self {
+            train: -1,
+            exist_ok: -1,
+            bloom_filter_number_of_items: 0,
+            bloom_filter_probability: -1.0,
+            rtree_page_size: -1,
+            has_bloom_filter_number_of_items: false,
+        }
+    }
+}
+
+/// Return scalar index options with every choice left to the SDK
+#[no_mangle]
+pub extern "C" fn lancedb_scalar_index_options_default() -> LanceDBScalarIndexOptions {
+    LanceDBScalarIndexOptions::default()
+}
+
 /// Convert a raw C distance type value, preserving -1 as the unset marker
 fn optional_distance_type(value: c_int) -> Result<Option<LanceDBDistanceType>, String> {
     if value == -1 {
@@ -340,6 +383,7 @@ unsafe fn optional_string(value: *const c_char, field: &str) -> Result<Option<St
 unsafe fn build_index_from_options(
     index_type: LanceDBIndexType,
     options: &LanceDBIndexOptions,
+    scalar_options: &LanceDBScalarIndexOptions,
 ) -> Result<Index, String> {
     macro_rules! apply_ivf_options {
         ($builder:expr) => {{
@@ -430,6 +474,31 @@ unsafe fn build_index_from_options(
         LanceDBIndexType::Bitmap => Ok(Index::Bitmap(BitmapIndexBuilder::default())),
         LanceDBIndexType::LabelList => Ok(Index::LabelList(LabelListIndexBuilder::default())),
         LanceDBIndexType::Fm => Ok(Index::Fm(FmIndexBuilder::default())),
+        LanceDBIndexType::ZoneMap => Ok(Index::ZoneMap(ZoneMapIndexBuilder::default())),
+        LanceDBIndexType::NGram => Ok(Index::NGram(NGramIndexBuilder::default())),
+        LanceDBIndexType::BloomFilter => {
+            let mut builder = BloomFilterIndexBuilder::default();
+            if scalar_options.has_bloom_filter_number_of_items {
+                builder = builder
+                    .number_of_items(scalar_options.bloom_filter_number_of_items)
+                    .map_err(|error| error.to_string())?;
+            }
+            if scalar_options.bloom_filter_probability != -1.0 {
+                builder = builder
+                    .probability(scalar_options.bloom_filter_probability)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(Index::BloomFilter(builder))
+        }
+        LanceDBIndexType::RTree => {
+            let mut builder = RTreeIndexBuilder::default();
+            if let Some(value) = optional_u32(scalar_options.rtree_page_size, "rtree_page_size")? {
+                builder = builder
+                    .page_size(value)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(Index::RTree(builder))
+        }
         LanceDBIndexType::Unknown => Err("LANCEDB_INDEX_UNKNOWN cannot be created".to_string()),
         LanceDBIndexType::FTS => {
             let mut builder = FtsIndexBuilder::default();
@@ -481,24 +550,6 @@ unsafe fn build_index_from_options(
     }
 }
 
-/// Raw train and exist_ok choices shared by the generic create entry points
-///
-/// The fields use the same -1/0/1 sentinel convention as the boolean fields in
-/// `LanceDBIndexOptions`.
-#[derive(Clone, Copy)]
-struct IndexBuilderChoices {
-    train: c_int,
-    exist_ok: c_int,
-}
-
-impl IndexBuilderChoices {
-    /// Let the SDK apply its defaults for both choices
-    const SDK_DEFAULTS: Self = Self {
-        train: -1,
-        exist_ok: -1,
-    };
-}
-
 /// Shared implementation for the generic index creation entry points
 ///
 /// # Safety
@@ -514,7 +565,7 @@ unsafe fn create_index(
     num_columns: usize,
     index_type: c_int,
     options: *const LanceDBIndexOptions,
-    builder_choices: IndexBuilderChoices,
+    scalar_options: &LanceDBScalarIndexOptions,
     error_message: *mut *mut c_char,
 ) -> LanceDBError {
     if table.is_null() || columns.is_null() || num_columns == 0 {
@@ -564,21 +615,21 @@ unsafe fn create_index(
             return LanceDBError::InvalidArgument;
         }
     };
-    let train = match optional_bool(builder_choices.train, "train") {
+    let train = match optional_bool(scalar_options.train, "train") {
         Ok(train) => train,
         Err(message) => {
             set_custom_error_message(error_message, &message);
             return LanceDBError::InvalidArgument;
         }
     };
-    let exist_ok = match optional_bool(builder_choices.exist_ok, "exist_ok") {
+    let exist_ok = match optional_bool(scalar_options.exist_ok, "exist_ok") {
         Ok(exist_ok) => exist_ok,
         Err(message) => {
             set_custom_error_message(error_message, &message);
             return LanceDBError::InvalidArgument;
         }
     };
-    let index = match build_index_from_options(index_type, &options) {
+    let index = match build_index_from_options(index_type, &options, scalar_options) {
         Ok(index) => index,
         Err(message) => {
             set_custom_error_message(error_message, &message);
@@ -643,7 +694,7 @@ pub unsafe extern "C" fn lancedb_table_create_index(
         num_columns,
         index_type,
         options,
-        IndexBuilderChoices::SDK_DEFAULTS,
+        &LanceDBScalarIndexOptions::default(),
         error_message,
     )
 }
@@ -680,7 +731,41 @@ pub unsafe extern "C" fn lancedb_table_create_index_with_builder_options(
         num_columns,
         index_type,
         options,
-        IndexBuilderChoices { train, exist_ok },
+        &LanceDBScalarIndexOptions {
+            train,
+            exist_ok,
+            ..LanceDBScalarIndexOptions::default()
+        },
+        error_message,
+    )
+}
+
+/// Create an index with extra Bloom filter or R-tree tuning and SDK builder choices
+///
+/// # Safety
+/// - `table` must be a valid table pointer
+/// - `columns` must be an array of `num_columns` valid C strings
+/// - `options` must be null or point to valid index options with null or valid C strings
+/// - `scalar_options` must be null or point to valid scalar index options
+/// - `error_message` can be null to ignore detailed error messages
+#[no_mangle]
+pub unsafe extern "C" fn lancedb_table_create_index_with_scalar_options(
+    table: *const LanceDBTable,
+    columns: *const *const c_char,
+    num_columns: usize,
+    index_type: c_int,
+    options: *const LanceDBIndexOptions,
+    scalar_options: *const LanceDBScalarIndexOptions,
+    error_message: *mut *mut c_char,
+) -> LanceDBError {
+    let defaults = LanceDBScalarIndexOptions::default();
+    create_index(
+        table,
+        columns,
+        num_columns,
+        index_type,
+        options,
+        scalar_options.as_ref().unwrap_or(&defaults),
         error_message,
     )
 }
@@ -1166,6 +1251,10 @@ pub unsafe extern "C" fn lancedb_table_create_scalar_index(
         LanceDBIndexType::Bitmap => Index::Bitmap(BitmapIndexBuilder::default()),
         LanceDBIndexType::LabelList => Index::LabelList(LabelListIndexBuilder::default()),
         LanceDBIndexType::Fm => Index::Fm(FmIndexBuilder::default()),
+        LanceDBIndexType::ZoneMap => Index::ZoneMap(ZoneMapIndexBuilder::default()),
+        LanceDBIndexType::NGram => Index::NGram(NGramIndexBuilder::default()),
+        LanceDBIndexType::BloomFilter => Index::BloomFilter(BloomFilterIndexBuilder::default()),
+        LanceDBIndexType::RTree => Index::RTree(RTreeIndexBuilder::default()),
         _ => {
             set_invalid_argument_message(error_message);
             return LanceDBError::InvalidArgument;

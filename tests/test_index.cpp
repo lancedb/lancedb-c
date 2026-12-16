@@ -5,6 +5,8 @@
 
 #include "test_common.h"
 
+#include <limits>
+
 TEST_CASE_METHOD(LanceDBFixture, "LanceDB Scalar Index", "[index]") {
   const std::string table_name = "scalar_index_test";
 
@@ -158,6 +160,177 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB Scalar Index", "[index]") {
 
     lancedb_table_free(table);
   }
+}
+
+static void check_scalar_index(LanceDBTable* table, const char* column, const char* name,
+                               LanceDBIndexType type, const char* type_name, size_t rows,
+                               const char* filter, const char* expected_key) {
+  const LanceDBIndexInfo* indices = nullptr;
+  size_t count = 0;
+  REQUIRE(lancedb_table_list_indices_info(table, &indices, &count, nullptr) == LANCEDB_SUCCESS);
+  REQUIRE(count == 1);
+  REQUIRE(indices != nullptr);
+  CHECK(std::string(indices[0].name) == name);
+  CHECK(std::string(indices[0].index_type) == type_name);
+  REQUIRE(indices[0].num_columns == 1);
+  CHECK(std::string(indices[0].columns[0]) == column);
+  lancedb_free_index_info(indices, count);
+
+  LanceDBIndexStats stats = {};
+  REQUIRE(lancedb_table_index_stats(table, name, &stats, nullptr) == LANCEDB_SUCCESS);
+  CHECK(stats.index_type == type);
+  CHECK(stats.num_indexed_rows == rows);
+  CHECK(stats.num_unindexed_rows == 0);
+
+  LanceDBQuery* query = lancedb_query_new(table);
+  REQUIRE(query != nullptr);
+  const char* projection[] = {"key"};
+  REQUIRE(lancedb_query_select(query, projection, 1, nullptr) == LANCEDB_SUCCESS);
+  REQUIRE(lancedb_query_where_filter(query, filter, nullptr) == LANCEDB_SUCCESS);
+  char* plan = nullptr;
+  REQUIRE(lancedb_query_explain_plan(query, false, &plan, nullptr) == LANCEDB_SUCCESS);
+  REQUIRE(plan != nullptr);
+  const std::string plan_text(plan);
+  lancedb_free_string(plan);
+  CAPTURE(plan_text);
+  CHECK(plan_text.find("ScalarIndexQuery") != std::string::npos);
+
+  LanceDBQueryResult* result = nullptr;
+  REQUIRE(lancedb_query_execute_with_status(query, &result, nullptr) == LANCEDB_SUCCESS);
+  LanceDBIpcBuffer buffer = {};
+  REQUIRE(lancedb_query_result_to_ipc_file(result, &buffer, nullptr) == LANCEDB_SUCCESS);
+  const auto keys = read_ipc_file_strings(read_ipc_file(buffer.data, buffer.len), 0);
+  lancedb_ipc_buffer_free(&buffer);
+  CHECK(keys == std::vector<std::string>{expected_key});
+
+  REQUIRE(lancedb_table_drop_index(table, name, nullptr) == LANCEDB_SUCCESS);
+  REQUIRE(lancedb_table_list_indices_info(table, &indices, &count, nullptr) == LANCEDB_SUCCESS);
+  CHECK(count == 0);
+  CHECK(indices == nullptr);
+  lancedb_free_index_info(indices, count);
+}
+
+TEST_CASE_METHOD(LanceDBFixture, "LanceDB ZoneMap, NGram and Bloom filter indexes", "[index]") {
+  constexpr int rows = 20;
+  auto table = std::unique_ptr<LanceDBTable, decltype(&lancedb_table_free)>(
+      create_table_with_data("scalar_index_kinds", rows, 0), lancedb_table_free);
+  const char* column = "key";
+  LanceDBIndexOptions options = lancedb_index_options_default();
+
+  SECTION("ZoneMap with SDK defaults through the scalar entry point") {
+    REQUIRE(lancedb_table_create_scalar_index(table.get(), &column, 1, LANCEDB_INDEX_ZONE_MAP,
+                                              nullptr, nullptr) == LANCEDB_SUCCESS);
+    check_scalar_index(table.get(), column, "key_idx", LANCEDB_INDEX_ZONE_MAP, "ZONEMAP", rows,
+                       "key >= 'key_17' AND key < 'key_18'", "key_17");
+  }
+
+  SECTION("Named NGram through the generic entry point") {
+    options.name = "substring_index";
+    REQUIRE(lancedb_table_create_index(table.get(), &column, 1, LANCEDB_INDEX_N_GRAM, &options,
+                                       nullptr) == LANCEDB_SUCCESS);
+    check_scalar_index(table.get(), column, options.name, LANCEDB_INDEX_N_GRAM, "NGRAM", rows,
+                       "contains(key, 'y_17')", "key_17");
+  }
+
+  SECTION("Bloom filter with explicit parameters") {
+    options.name = "key_membership";
+    LanceDBScalarIndexOptions scalar_options = lancedb_scalar_index_options_default();
+    scalar_options.bloom_filter_number_of_items = 5;
+    scalar_options.has_bloom_filter_number_of_items = true;
+    scalar_options.bloom_filter_probability = 0.04;
+    REQUIRE(lancedb_table_create_index_with_scalar_options(
+                table.get(), &column, 1, LANCEDB_INDEX_BLOOM_FILTER, &options, &scalar_options,
+                nullptr) == LANCEDB_SUCCESS);
+    check_scalar_index(table.get(), column, options.name, LANCEDB_INDEX_BLOOM_FILTER,
+                       "BLOOM_FILTER", rows, "key = 'key_17'", "key_17");
+  }
+}
+
+TEST_CASE_METHOD(LanceDBFixture, "LanceDB R-tree index over GeoArrow points", "[index]") {
+  arrow::DoubleBuilder x;
+  arrow::DoubleBuilder y;
+  REQUIRE(x.AppendValues({0.0, 10.0, 20.0}).ok());
+  REQUIRE(y.AppendValues({0.0, 10.0, 20.0}).ok());
+  const auto point_fields =
+      arrow::FieldVector{arrow::field("x", arrow::float64(), false),
+                         arrow::field("y", arrow::float64(), false)};
+  const auto points =
+      arrow::StructArray::Make({x.Finish().ValueOrDie(), y.Finish().ValueOrDie()}, point_fields)
+          .ValueOrDie();
+  arrow::StringBuilder key;
+  REQUIRE(key.AppendValues({"inside", "outside", "far"}).ok());
+  const auto metadata = arrow::key_value_metadata(
+      {"ARROW:extension:name", "ARROW:extension:metadata"}, {"geoarrow.point", "{}"});
+  const auto schema = arrow::schema(
+      {arrow::field("key", arrow::utf8()), arrow::field("geometry", points->type(), true, metadata)});
+  const auto batch = arrow::RecordBatch::Make(schema, 3, {key.Finish().ValueOrDie(), points});
+  ArrowSchema c_schema = {};
+  REQUIRE(arrow::ExportSchema(*schema, &c_schema).ok());
+  auto* reader = create_reader_from_batch(batch);
+  LanceDBTable* table_out = nullptr;
+  const auto create_status = lancedb_table_create(
+      db, "spatial_index", reinterpret_cast<const FFI_ArrowSchema*>(&c_schema), reader, &table_out,
+      nullptr);
+  c_schema.release(&c_schema);
+  REQUIRE(create_status == LANCEDB_SUCCESS);
+  auto table =
+      std::unique_ptr<LanceDBTable, decltype(&lancedb_table_free)>(table_out, lancedb_table_free);
+  const char* column = "geometry";
+  LanceDBIndexOptions options = lancedb_index_options_default();
+  options.name = "points_spatial";
+  LanceDBScalarIndexOptions scalar_options = lancedb_scalar_index_options_default();
+  scalar_options.rtree_page_size = 2;
+  char* error_message = nullptr;
+  const auto status = lancedb_table_create_index_with_scalar_options(
+      table.get(), &column, 1, LANCEDB_INDEX_R_TREE, &options, &scalar_options, &error_message);
+  INFO((error_message == nullptr ? "" : error_message));
+  lancedb_free_string(error_message);
+  REQUIRE(status == LANCEDB_SUCCESS);
+  check_scalar_index(
+      table.get(), column, options.name, LANCEDB_INDEX_R_TREE, "RTREE", 3,
+      "ST_Intersects(geometry, ST_GeomFromText('POLYGON ((-1 -1, 1 -1, 1 1, -1 1, -1 -1))'))",
+      "inside");
+}
+
+TEST_CASE_METHOD(LanceDBFixture, "LanceDB scalar index tuning rejects invalid values", "[index]") {
+  auto table = std::unique_ptr<LanceDBTable, decltype(&lancedb_table_free)>(
+      create_table_with_data("scalar_index_options", 2, 0), lancedb_table_free);
+  const char* column = "key";
+  LanceDBScalarIndexOptions options = lancedb_scalar_index_options_default();
+  auto check_invalid = [&](LanceDBIndexType type, const char* parameter) {
+    char* error_message = nullptr;
+    const auto status = lancedb_table_create_index_with_scalar_options(
+        table.get(), &column, 1, type, nullptr, &options, &error_message);
+    const std::string message = error_message == nullptr ? "" : error_message;
+    lancedb_free_string(error_message);
+    CAPTURE(message);
+    CHECK(status == LANCEDB_INVALID_ARGUMENT);
+    CHECK(message.find(parameter) != std::string::npos);
+  };
+
+  options.has_bloom_filter_number_of_items = true;
+  options.bloom_filter_number_of_items = 0;
+  check_invalid(LANCEDB_INDEX_BLOOM_FILTER, "number_of_items");
+
+  options.has_bloom_filter_number_of_items = false;
+  for (double probability : {0.0, 1.0, std::numeric_limits<double>::quiet_NaN()}) {
+    CAPTURE(probability);
+    options.bloom_filter_probability = probability;
+    check_invalid(LANCEDB_INDEX_BLOOM_FILTER, "probability");
+  }
+
+  const int64_t invalid_page_sizes[] = {-2, 1, static_cast<int64_t>(UINT32_MAX) + 3};
+  for (int64_t page_size : invalid_page_sizes) {
+    CAPTURE(page_size);
+    options.rtree_page_size = page_size;
+    check_invalid(LANCEDB_INDEX_R_TREE, "page_size");
+  }
+
+  const LanceDBIndexInfo* indices = nullptr;
+  size_t count = 0;
+  REQUIRE(lancedb_table_list_indices_info(table.get(), &indices, &count, nullptr) == LANCEDB_SUCCESS);
+  CHECK(count == 0);
+  lancedb_free_index_info(indices, count);
 }
 
 TEST_CASE_METHOD(LanceDBFixture, "LanceDB Index Stats", "[index]") {

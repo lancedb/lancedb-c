@@ -465,6 +465,10 @@ typedef enum {
     LANCEDB_INDEX_IVF_RQ = 10,
     LANCEDB_INDEX_IVF_HNSW_FLAT = 11,
     LANCEDB_INDEX_FM = 12,
+    LANCEDB_INDEX_ZONE_MAP = 13,
+    LANCEDB_INDEX_N_GRAM = 14,
+    LANCEDB_INDEX_BLOOM_FILTER = 15,
+    LANCEDB_INDEX_R_TREE = 16,
     LANCEDB_INDEX_UNKNOWN = 99  // An index type unknown to this version of the library. Only
                                 // reported by lancedb_table_index_stats(); cannot be created
 } LanceDBIndexType;
@@ -676,6 +680,21 @@ typedef struct {
     int64_t fts_ngram_max_length;  // -1 = SDK default
     int fts_ngram_prefix_only;     // -1 = SDK default; 0 = false; 1 = true
 } LanceDBIndexOptions;
+
+/**
+ * Extra options for lancedb_table_create_index_with_scalar_options()
+ *
+ * Initialize with lancedb_scalar_index_options_default(). Bloom filter and
+ * R-tree parameters apply only to the corresponding index type.
+ */
+typedef struct {
+    int train;                              ///< -1 = SDK default, 0 = false, 1 = true
+    int exist_ok;                           ///< -1 = SDK default, 0 = false, 1 = true
+    uint64_t bloom_filter_number_of_items;  ///< Rows per filter, greater than zero when set
+    double bloom_filter_probability;        ///< -1.0 = SDK default, otherwise finite and in (0, 1)
+    int64_t rtree_page_size;                ///< -1 = SDK default, otherwise 2 through UINT32_MAX
+    bool has_bloom_filter_number_of_items;  ///< Whether to set bloom_filter_number_of_items
+} LanceDBScalarIndexOptions;
 
 /**
  * Merge insert configuration
@@ -6390,12 +6409,15 @@ LanceDBError lancedb_table_create_vector_index(
  * @param table - pointer to LanceDBTable
  * @param columns - array of null-terminated C strings containing column names
  * @param num_columns - number of columns in the array
- * @param index_type - type of scalar index to create: LANCEDB_INDEX_BTREE,
- *        LANCEDB_INDEX_BITMAP, LANCEDB_INDEX_LABELLIST or LANCEDB_INDEX_FM
+ * @param index_type - LANCEDB_INDEX_BTREE, LANCEDB_INDEX_BITMAP,
+ *        LANCEDB_INDEX_LABELLIST, LANCEDB_INDEX_FM, LANCEDB_INDEX_ZONE_MAP,
+ *        LANCEDB_INDEX_N_GRAM, LANCEDB_INDEX_BLOOM_FILTER or LANCEDB_INDEX_R_TREE
  * @param config - pointer to LanceDBScalarIndexConfig or NULL for defaults
  * @param error_message - optional pointer to receive detailed error message (NULL to ignore)
  * @return Error code indicating success or failure
  *
+ * See lancedb_table_create_index() for ZoneMap compatibility and R-tree feature
+ * requirements, and lancedb_table_create_index_with_scalar_options() for tuning.
  * If error_message is provided and an error occurs, the caller must free
  * the error message with lancedb_free_string().
  */
@@ -6454,6 +6476,16 @@ LanceDBIndexOptions lancedb_index_options_default(void);
  * options pointer behaves like lancedb_index_options_default().
  * LANCEDB_INDEX_AUTO passes the SDK's Auto index through; it is not remapped to
  * a concrete index type.
+ *
+ * A ZoneMap on a string, binary or supported type wider than eight bytes enables
+ * per-fragment write seeds. Upgrade all readers and writers before creating such
+ * an index. The table capability persists after dropping the index or restoring
+ * an older version.
+ *
+ * R-tree indexes operate on GeoArrow geometry columns. Native creation requires
+ * the Lance geo feature. Remote creation depends on server support. Use
+ * lancedb_table_create_index_with_scalar_options() to tune Bloom filter and
+ * R-tree indexes.
  *
  * wait_timeout_ms is an SDK polling budget for index creation, not a wall-clock
  * guarantee and not a cancellation. Zero does not wait. Native tables build
@@ -6520,6 +6552,34 @@ LanceDBError lancedb_table_create_index_with_builder_options(
     int exist_ok,
     char** error_message
 );
+
+/**
+ * Return scalar index options with all choices left to the SDK.
+ */
+LanceDBScalarIndexOptions lancedb_scalar_index_options_default(void);
+
+/**
+ * Create an index with extra Bloom filter or R-tree tuning and SDK builder choices.
+ *
+ * Takes the same table, columns, index type, common options and error handling
+ * as lancedb_table_create_index(). Use scalar_options to set Bloom filter or
+ * R-tree parameters, or pass NULL for their SDK defaults. The train and exist_ok
+ * fields follow lancedb_table_create_index_with_builder_options(), including
+ * when creating other index types. A NULL scalar_options pointer leaves them
+ * unset as well.
+ *
+ * Invalid applicable tuning values return LANCEDB_INVALID_ARGUMENT. If
+ * error_message is provided and an error occurs, free the message with
+ * lancedb_free_string().
+ */
+LanceDBError lancedb_table_create_index_with_scalar_options(
+    const LanceDBTable* table,
+    const char* const* columns,
+    size_t num_columns,
+    LanceDBIndexType index_type,
+    const LanceDBIndexOptions* options,
+    const LanceDBScalarIndexOptions* scalar_options,
+    char** error_message);
 
 /**
  * List all indices on the table
