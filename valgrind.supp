@@ -111,6 +111,45 @@
    ...
 }
 
+# Arrow field metadata owned by the Lance NGram and R-tree process-wide
+# LazyLocks. Memcheck sees interior pointers to these allocations at exit.
+{
+   lance_ngram_postings_schema_lazy_init
+   Memcheck:Leak
+   match-leak-kinds: possible
+   fun:malloc
+   ...
+   fun:*lance_index*ngram*POSTINGS_SCHEMA*
+   fun:*std*sync*once*Once*call_once_force*
+}
+
+{
+   lance_rtree_bbox_field_lazy_init
+   Memcheck:Leak
+   match-leak-kinds: possible
+   fun:malloc
+   ...
+   fun:*lance_geo*rtree*BBOX_FIELD*
+   fun:*std*sync*once*Once*call_once_force*
+}
+
+# Rust 1.98 compares the inactive back iterator's pointers in FlattenOk before
+# checking its Option discriminant. Both paths ignore the pointers when it is
+# None. Scope this conditional diagnostic to flushing R-tree index pages.
+{
+   lance_rtree_index_writer_inactive_flatten_ok_iterator
+   Memcheck:Cond
+   fun:*GenericShunt*itertools*flatten_ok*FlattenOk*StructStructuralEncoder*flush*Iterator*next*
+   fun:*spec_from_iter*SpecFromIter*flatten_ok*FlattenOk*StructStructuralEncoder*flush*from_iter*
+   fun:*try_process*flatten_ok*FlattenOk*StructStructuralEncoder*flush*
+   fun:*lance_encoding*StructStructuralEncoder*FieldEncoder*flush*
+   ...
+   fun:*lance_file*EncodingPipeline*flush*
+   fun:*lance_file*FileWriter*finish*
+   fun:*lance_index*LanceIndexWriter*IndexWriter*finish_with_metadata*
+   fun:*lance_geo*rtree*RTreeIndexPlugin*train_rtree_index*
+}
+
 # URL parser allocations
 {
    url_parser_possibly_lost

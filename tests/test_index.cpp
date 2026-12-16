@@ -248,20 +248,21 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB ZoneMap, NGram and Bloom filter indexe
 }
 
 TEST_CASE_METHOD(LanceDBFixture, "LanceDB R-tree index over GeoArrow points", "[index]") {
-  arrow::DoubleBuilder x;
-  arrow::DoubleBuilder y;
-  REQUIRE(x.AppendValues({0.0, 10.0, 20.0}).ok());
-  REQUIRE(y.AppendValues({0.0, 10.0, 20.0}).ok());
-  const auto point_fields =
-      arrow::FieldVector{arrow::field("x", arrow::float64(), false),
-                         arrow::field("y", arrow::float64(), false)};
-  const auto points =
-      arrow::StructArray::Make({x.Finish().ValueOrDie(), y.Finish().ValueOrDie()}, point_fields)
-          .ValueOrDie();
+  // Little-endian WKB keeps this fixture independent of the struct encoder.
+  const uint8_t wkb_points[][21] = {
+      {1, 1, 0, 0, 0},                                                              // (0, 0)
+      {1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x24, 0x40, 0, 0, 0, 0, 0, 0, 0x24, 0x40},  // (10, 10)
+      {1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x34, 0x40, 0, 0, 0, 0, 0, 0, 0x34, 0x40},  // (20, 20)
+  };
+  arrow::BinaryBuilder geometry;
+  for (const auto& point : wkb_points) {
+    REQUIRE(geometry.Append(point, static_cast<int32_t>(sizeof(point))).ok());
+  }
+  const auto points = geometry.Finish().ValueOrDie();
   arrow::StringBuilder key;
   REQUIRE(key.AppendValues({"inside", "outside", "far"}).ok());
   const auto metadata = arrow::key_value_metadata(
-      {"ARROW:extension:name", "ARROW:extension:metadata"}, {"geoarrow.point", "{}"});
+      {"ARROW:extension:name", "ARROW:extension:metadata"}, {"geoarrow.wkb", "{}"});
   const auto schema = arrow::schema(
       {arrow::field("key", arrow::utf8()), arrow::field("geometry", points->type(), true, metadata)});
   const auto batch = arrow::RecordBatch::Make(schema, 3, {key.Finish().ValueOrDie(), points});

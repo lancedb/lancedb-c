@@ -118,8 +118,9 @@ static int create_text_table(
 }
 
 static int run_scalar_index_case(LanceDBConnection* connection) {
+  const char* table_name = "scalar_index_test";
   LanceDBTable* table = NULL;
-  if (create_text_table(connection, "scalar_index_test", &table) != 0) {
+  if (create_text_table(connection, table_name, &table) != 0) {
     return 1;
   }
 
@@ -132,25 +133,33 @@ static int run_scalar_index_case(LanceDBConnection* connection) {
   scalar_options.has_bloom_filter_number_of_items = true;
   scalar_options.bloom_filter_probability = 0.01;
 
+  int result = 0;
   char* error_message = NULL;
   const LanceDBError status = lancedb_table_create_index_with_scalar_options(
       table, columns, 1, LANCEDB_INDEX_BLOOM_FILTER, &options, &scalar_options, &error_message);
   if (status != LANCEDB_SUCCESS || error_message != NULL) {
     fprintf(stderr, "creating the C17 Bloom filter index failed: %s\n",
             error_message != NULL ? error_message : "no error message");
-    lancedb_free_string(error_message);
-    lancedb_table_free(table);
-    return 1;
+    result = 1;
+  } else {
+    LanceDBIndexStats stats = {0};
+    const LanceDBError stats_status = lancedb_table_index_stats(table, options.name, &stats, NULL);
+    if (stats_status != LANCEDB_SUCCESS || stats.index_type != LANCEDB_INDEX_BLOOM_FILTER ||
+        stats.num_indexed_rows != 0 || stats.num_unindexed_rows != 2) {
+      result = fail("the C17 Bloom filter index must be created without training");
+    }
   }
-
-  LanceDBIndexStats stats = {0};
-  const LanceDBError stats_status = lancedb_table_index_stats(table, options.name, &stats, NULL);
+  lancedb_free_string(error_message);
   lancedb_table_free(table);
-  if (stats_status != LANCEDB_SUCCESS || stats.index_type != LANCEDB_INDEX_BLOOM_FILTER ||
-      stats.num_indexed_rows != 0 || stats.num_unindexed_rows != 2) {
-    return fail("the C17 Bloom filter index must be created without training");
+
+  char* drop_error = NULL;
+  const LanceDBError drop_status =
+      lancedb_connection_drop_table(connection, table_name, NULL, &drop_error);
+  if (result == 0 && (drop_status != LANCEDB_SUCCESS || drop_error != NULL)) {
+    result = fail("dropping the C17 scalar index table failed");
   }
-  return 0;
+  lancedb_free_string(drop_error);
+  return result;
 }
 
 static int create_phrase_fts_index(LanceDBTable* table) {
