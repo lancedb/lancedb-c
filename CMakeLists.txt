@@ -585,6 +585,9 @@ if(BUILD_TESTS)
           --show-leak-kinds=definite,possible
           --errors-for-leak-kinds=definite,possible
           --track-origins=yes
+          # The default 12 frames cut an unoptimized Rust stack short of the
+          # frames valgrind.supp matches on.
+          --num-callers=40
           --error-exitcode=1
           --log-file=${CMAKE_BINARY_DIR}/valgrind_${valgrind_log_name}.txt
           --suppressions=${CMAKE_CURRENT_SOURCE_DIR}/valgrind.supp

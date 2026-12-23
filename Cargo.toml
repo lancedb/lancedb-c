@@ -10,7 +10,7 @@ license = "Apache-2.0"
 keywords = ["database", "vector", "search", "c", "ffi"]
 categories = ["database", "api-bindings"]
 publish = false
-rust-version = "1.98.0"
+rust-version = "1.95.0"
 
 [workspace]
 members = ["examples/external_provider"]

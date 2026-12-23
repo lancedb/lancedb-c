@@ -113,13 +113,16 @@
 
 # Arrow field metadata owned by the Lance NGram and R-tree process-wide
 # LazyLocks. Memcheck sees interior pointers to these allocations at exit.
+# An unoptimized build keeps the LazyLock and FnOnce frames between the
+# initializer and Once, and gives POSTINGS_FIELD its own initializer.
 {
-   lance_ngram_postings_schema_lazy_init
+   lance_ngram_postings_lazy_init
    Memcheck:Leak
    match-leak-kinds: possible
    fun:malloc
    ...
-   fun:*lance_index*ngram*POSTINGS_SCHEMA*
+   fun:*lance_index*ngram*POSTINGS_*
+   ...
    fun:*std*sync*once*Once*call_once_force*
 }
 
@@ -130,6 +133,7 @@
    fun:malloc
    ...
    fun:*lance_geo*rtree*BBOX_FIELD*
+   ...
    fun:*std*sync*once*Once*call_once_force*
 }
 
@@ -143,6 +147,27 @@
    fun:*spec_from_iter*SpecFromIter*flatten_ok*FlattenOk*StructStructuralEncoder*flush*from_iter*
    fun:*try_process*flatten_ok*FlattenOk*StructStructuralEncoder*flush*
    fun:*lance_encoding*StructStructuralEncoder*FieldEncoder*flush*
+   ...
+   fun:*lance_file*EncodingPipeline*flush*
+   fun:*lance_file*FileWriter*finish*
+   fun:*lance_index*LanceIndexWriter*IndexWriter*finish_with_metadata*
+   fun:*lance_geo*rtree*RTreeIndexPlugin*train_rtree_index*
+}
+
+# The same branch as compiled by Rust 1.95, the crate MSRV. Its legacy symbol
+# mangling drops the generic arguments from the three adapter frames, so they
+# cannot name FlattenOk. Memcheck matches the mangled names, hence the $LT$
+# spellings; the placeholder arguments keep these frames to legacy symbols.
+# StructStructuralEncoder::flush is one flatten_ok() collect, the only
+# iterator those frames can belong to, and the R-tree call chain below it is
+# unchanged.
+{
+   lance_rtree_index_writer_inactive_flatten_ok_iterator_legacy_symbols
+   Memcheck:Cond
+   fun:_ZN*core..iter..adapters..GenericShunt$LT$I$C$R$GT$*Iterator$GT$4next*
+   fun:_ZN*alloc..vec..Vec$LT$T$GT$*spec_from_iter..SpecFromIter$LT$T$C$I$GT$*9from_iter*
+   fun:_ZN4core4iter8adapters11try_process*
+   fun:_ZN*lance_encoding*StructStructuralEncoder*FieldEncoder$GT$5flush*
    ...
    fun:*lance_file*EncodingPipeline*flush*
    fun:*lance_file*FileWriter*finish*
