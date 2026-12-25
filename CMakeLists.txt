@@ -290,7 +290,13 @@ elseif(UNIX)
 endif()
 
 # rust-lib target
-set(CARGO_BUILD_COMMAND cargo rustc ${RUST_BUILD_TYPE} ${RUST_TARGET_OPT} --package lancedb-c --lib --target-dir "${LANCEDB_CARGO_TARGET_DIR}")
+# When building shared libraries, skip archiving the large staticlib unless
+# static builds are requested.
+set(LANCEDB_RUST_CRATE_TYPE_OPT)
+if(BUILD_SHARED_LIBS)
+  set(LANCEDB_RUST_CRATE_TYPE_OPT --crate-type cdylib)
+endif()
+set(CARGO_BUILD_COMMAND cargo rustc ${RUST_BUILD_TYPE} ${RUST_TARGET_OPT} --package lancedb-c --lib ${LANCEDB_RUST_CRATE_TYPE_OPT} --target-dir "${LANCEDB_CARGO_TARGET_DIR}")
 if(LANCEDB_RUST_LINK_ARGS)
   list(APPEND CARGO_BUILD_COMMAND -- ${LANCEDB_RUST_LINK_ARGS})
 endif()
