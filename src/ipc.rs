@@ -365,8 +365,8 @@ mod tests {
     use arrow_array::{Int32Array, StringArray};
     use arrow_schema::{DataType, Field};
 
-    use crate::connection::get_runtime;
     use crate::error::error_to_error_code;
+    use crate::runtime::run_blocking;
 
     fn test_schema() -> Arc<Schema> {
         Arc::new(Schema::new(vec![
@@ -421,12 +421,11 @@ mod tests {
     }
 
     fn write_test_file(schema: Arc<Schema>, batches: Vec<RecordBatch>) -> Vec<u8> {
-        get_runtime()
-            .block_on(write_ipc_file_from_stream(
-                schema.clone(),
-                test_stream(schema, batches.into_iter().map(Ok).collect()),
-            ))
-            .expect("the stream is valid")
+        run_blocking(write_ipc_file_from_stream(
+            schema.clone(),
+            test_stream(schema, batches.into_iter().map(Ok).collect()),
+        ))
+        .expect("the stream is valid")
     }
 
     #[test]
@@ -453,7 +452,7 @@ mod tests {
     #[test]
     fn stream_error_after_a_batch_keeps_the_sdk_error() {
         let schema = test_schema();
-        let outcome = get_runtime().block_on(write_ipc_file_from_stream(
+        let outcome = run_blocking(write_ipc_file_from_stream(
             schema.clone(),
             test_stream(
                 schema.clone(),

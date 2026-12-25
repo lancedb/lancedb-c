@@ -19,19 +19,21 @@ use futures::TryStreamExt;
 use lance::dataset::transaction::UpdateMapEntry;
 use lance::dataset::WriteMode;
 use lancedb_sdk::blob::BlobRangeRequest;
+use lancedb_sdk::datafusion::logical_expr::Expr;
 use lancedb_sdk::query::{ExecutableQuery, QueryBase};
 use lancedb_sdk::table::{
     AddDataMode, ColumnAlteration, FieldMetadataUpdate, NaNVectorBehavior, NewColumnTransform, Ref,
     WriteOptions,
 };
 
-use crate::connection::{c_string_array, free_c_string_array, get_runtime, LanceDBTable};
+use crate::connection::{c_string_array, free_c_string_array, LanceDBTable};
 use crate::error::{
     clear_error_message, handle_error, set_custom_error_message, set_invalid_argument_message,
     set_not_supported_message, set_unknown_error_message, LanceDBError,
 };
 use crate::expr::LanceDBExpr;
 use crate::ipc::{self, LanceDBIpcBuffer};
+use crate::runtime::run_blocking;
 use crate::types::{
     bool_from_c_int, write_options_from_c, LanceDBMergeInsertConfig, LanceDBMergeInsertOptions,
     LanceDBMergeInsertResult, LanceDBMergeInsertResultV2, LanceDBRecordBatchReader,
@@ -59,10 +61,9 @@ pub unsafe extern "C" fn lancedb_table_arrow_schema(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.schema()) {
+    match run_blocking(async move { tbl.schema().await }) {
         Ok(schema) => {
             // Convert to Arrow C ABI. The C data interface cannot represent every
             // Arrow schema, so report a conversion failure instead of panicking.
@@ -116,8 +117,8 @@ pub unsafe extern "C" fn lancedb_table_schema_ipc_file(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    match get_runtime().block_on(tbl.schema()) {
+    let tbl = (*table).inner.clone();
+    match run_blocking(async move { tbl.schema().await }) {
         Ok(schema) => match ipc::write_ipc_file_from_schema(&schema) {
             Ok(bytes) => {
                 *buffer_out = LanceDBIpcBuffer::from_file_bytes(bytes);
@@ -234,8 +235,8 @@ pub unsafe extern "C" fn lancedb_table_blob_columns(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    match get_runtime().block_on(tbl.blob_columns()) {
+    let tbl = (*table).inner.clone();
+    match run_blocking(async move { tbl.blob_columns().await }) {
         Ok(columns) => {
             let count = columns.len();
             match c_string_array(columns) {
@@ -314,8 +315,10 @@ pub unsafe extern "C" fn lancedb_table_fetch_blobs(
         return LanceDBError::InvalidArgument;
     };
 
-    let tbl = &(*table).inner;
-    match get_runtime().block_on(tbl.fetch_blobs(column, row_ids)) {
+    let tbl = (*table).inner.clone();
+    let column_name = column.to_string();
+    let row_ids = row_ids.to_vec();
+    match run_blocking(async move { tbl.fetch_blobs(column_name, &row_ids).await }) {
         Ok(array) => publish_blob_array(array, column, array_out, schema_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -371,15 +374,13 @@ pub unsafe extern "C" fn lancedb_table_fetch_blob_ranges(
         return LanceDBError::InvalidArgument;
     };
 
-    let tbl = &(*table).inner;
-    match get_runtime().block_on(
-        tbl.fetch_blob_ranges(
-            column,
-            requests.iter().map(|request| {
-                BlobRangeRequest::new(request.row_id, request.offset, request.length)
-            }),
-        ),
-    ) {
+    let tbl = (*table).inner.clone();
+    let column_name = column.to_string();
+    let requests: Vec<BlobRangeRequest> = requests
+        .iter()
+        .map(|request| BlobRangeRequest::new(request.row_id, request.offset, request.length))
+        .collect();
+    match run_blocking(async move { tbl.fetch_blob_ranges(column_name, requests).await }) {
         Ok(array) => publish_blob_array(array, column, array_out, schema_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -580,8 +581,7 @@ unsafe fn execute_add(
         allow_external_blob_outside_bases,
     } = settings;
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
     let mut builder = tbl
         .add(reader)
@@ -599,7 +599,7 @@ unsafe fn execute_add(
         builder = builder.write_parallelism(write_parallelism);
     }
 
-    match runtime.block_on(builder.execute()) {
+    match run_blocking(builder.execute()) {
         Ok(add_result) => {
             if !result_out.is_null() {
                 *result_out = LanceDBAddResult {
@@ -691,19 +691,21 @@ pub unsafe extern "C" fn lancedb_table_add_with_options(
 }
 
 /// One way the SDK can restrict which matched rows a merge updates
-enum MergeUpdateCondition<'a> {
-    Sql(&'a str),
-    Expr(&'a LanceDBExpr),
+///
+/// The condition is owned, so that it can move to the runtime's worker threads.
+enum MergeUpdateCondition {
+    Sql(String),
+    Expr(Expr),
 }
 
 /// The parts of a merge insert request that do not depend on C argument layout
-struct MergeInsertSettings<'a> {
+struct MergeInsertSettings {
     when_matched_update_all: bool,
-    update_condition: Option<MergeUpdateCondition<'a>>,
+    update_condition: Option<MergeUpdateCondition>,
     when_not_matched_insert_all: bool,
     when_not_matched_by_source_delete: bool,
-    when_not_matched_by_source_delete_filter: Option<&'a str>,
-    when_not_matched_by_source_delete_expr: Option<&'a LanceDBExpr>,
+    when_not_matched_by_source_delete_filter: Option<String>,
+    when_not_matched_by_source_delete_expr: Option<Expr>,
     timeout: Option<Duration>,
     use_index: Option<bool>,
     retries: Option<u8>,
@@ -734,22 +736,22 @@ unsafe fn parse_on_columns(
 
 /// Run exactly one SDK merge insert over a schema-bearing reader
 fn execute_merge_insert(
-    table: &lancedb_sdk::Table,
+    table: lancedb_sdk::Table,
     reader: Box<dyn RecordBatchReader + Send>,
-    on_columns: &[&str],
-    settings: MergeInsertSettings<'_>,
+    on_columns: Vec<String>,
+    settings: MergeInsertSettings,
 ) -> lancedb_sdk::error::Result<lancedb_sdk::table::MergeResult> {
-    get_runtime().block_on(async {
-        let mut builder = table.merge_insert(on_columns);
+    run_blocking(async move {
+        let on_columns: Vec<&str> = on_columns.iter().map(String::as_str).collect();
+        let mut builder = table.merge_insert(&on_columns);
 
         if settings.when_matched_update_all {
             match settings.update_condition {
-                // The expression is borrowed, ownership stays with the caller
                 Some(MergeUpdateCondition::Expr(expr)) => {
-                    builder.when_matched_update_all_expr(expr.inner.clone());
+                    builder.when_matched_update_all_expr(expr);
                 }
                 Some(MergeUpdateCondition::Sql(condition)) => {
-                    builder.when_matched_update_all(Some(condition.to_owned()));
+                    builder.when_matched_update_all(Some(condition));
                 }
                 None => {
                     builder.when_matched_update_all(None);
@@ -761,15 +763,12 @@ fn execute_merge_insert(
         }
         if settings.when_not_matched_by_source_delete {
             match settings.when_not_matched_by_source_delete_expr {
-                // The expression is borrowed, ownership stays with the caller
                 Some(expr) => {
-                    builder.when_not_matched_by_source_delete_expr(expr.inner.clone());
+                    builder.when_not_matched_by_source_delete_expr(expr);
                 }
                 None => {
                     builder.when_not_matched_by_source_delete(
-                        settings
-                            .when_not_matched_by_source_delete_filter
-                            .map(|filter| filter.to_owned()),
+                        settings.when_not_matched_by_source_delete_filter,
                     );
                 }
             }
@@ -835,7 +834,6 @@ pub unsafe extern "C" fn lancedb_table_merge_insert(
         set_invalid_argument_message(error_message);
         return LanceDBError::InvalidArgument;
     };
-    let on_columns: Vec<&str> = column_names.iter().map(String::as_str).collect();
 
     // A NULL config keeps the historical default upsert: update matching rows and
     // insert the rest
@@ -868,8 +866,9 @@ pub unsafe extern "C" fn lancedb_table_merge_insert(
             }
 
             if has_expr {
+                // The expression is borrowed, ownership stays with the caller
                 settings.update_condition = Some(MergeUpdateCondition::Expr(
-                    &*config.when_matched_update_all_expr,
+                    (*config.when_matched_update_all_expr).inner.clone(),
                 ));
             } else if has_sql {
                 let Ok(condition) =
@@ -878,15 +877,15 @@ pub unsafe extern "C" fn lancedb_table_merge_insert(
                     set_invalid_argument_message(error_message);
                     return LanceDBError::InvalidArgument;
                 };
-                settings.update_condition = Some(MergeUpdateCondition::Sql(condition));
+                settings.update_condition = Some(MergeUpdateCondition::Sql(condition.to_string()));
             }
         }
     }
 
     match execute_merge_insert(
-        &(*table).inner,
+        (*table).inner.clone(),
         data_box.into_inner(),
-        &on_columns,
+        column_names,
         settings,
     ) {
         Ok(_) => LanceDBError::Success,
@@ -897,14 +896,14 @@ pub unsafe extern "C" fn lancedb_table_merge_insert(
 /// Parse the options shared by the merge insert entry points that expose actions
 ///
 /// Conditions for disabled actions are ignored, as on the existing entry points.
-/// The settings borrow the options struct, the DataFusion expression and the
-/// embedded C strings for the duration of the call.
-unsafe fn parse_merge_insert_options<'a>(
+/// The settings copy the DataFusion expression and the embedded C strings, so
+/// nothing the caller owns is used once the merge runs on a worker thread.
+unsafe fn parse_merge_insert_options(
     options: *const LanceDBMergeInsertOptions,
     by_source_delete_expr: *const LanceDBExpr,
     retries: *const u8,
     error_message: *mut *mut c_char,
-) -> Option<MergeInsertSettings<'a>> {
+) -> Option<MergeInsertSettings> {
     let mut settings = MergeInsertSettings {
         when_matched_update_all: true,
         update_condition: None,
@@ -937,7 +936,7 @@ unsafe fn parse_merge_insert_options<'a>(
             set_invalid_argument_message(error_message);
             return None;
         };
-        settings.update_condition = Some(MergeUpdateCondition::Sql(condition));
+        settings.update_condition = Some(MergeUpdateCondition::Sql(condition.to_string()));
     }
 
     if settings.when_not_matched_by_source_delete {
@@ -952,7 +951,9 @@ unsafe fn parse_merge_insert_options<'a>(
         }
 
         if has_expr {
-            settings.when_not_matched_by_source_delete_expr = Some(&*by_source_delete_expr);
+            // The expression is borrowed, ownership stays with the caller
+            settings.when_not_matched_by_source_delete_expr =
+                Some((*by_source_delete_expr).inner.clone());
         } else if has_sql {
             let Ok(filter) =
                 CStr::from_ptr(options.when_not_matched_by_source_delete_filter).to_str()
@@ -960,7 +961,7 @@ unsafe fn parse_merge_insert_options<'a>(
                 set_invalid_argument_message(error_message);
                 return None;
             };
-            settings.when_not_matched_by_source_delete_filter = Some(filter);
+            settings.when_not_matched_by_source_delete_filter = Some(filter.to_string());
         }
     }
 
@@ -1048,7 +1049,6 @@ pub unsafe extern "C" fn lancedb_table_merge_insert_with_result(
         set_invalid_argument_message(error_message);
         return LanceDBError::InvalidArgument;
     };
-    let on_columns: Vec<&str> = column_names.iter().map(String::as_str).collect();
 
     let Some(settings) =
         parse_merge_insert_options(options, ptr::null(), ptr::null(), error_message)
@@ -1057,9 +1057,9 @@ pub unsafe extern "C" fn lancedb_table_merge_insert_with_result(
     };
 
     match execute_merge_insert(
-        &(*table).inner,
+        (*table).inner.clone(),
         data_box.into_inner(),
-        &on_columns,
+        column_names,
         settings,
     ) {
         Ok(merge_result) => {
@@ -1141,7 +1141,6 @@ pub unsafe extern "C" fn lancedb_table_merge_insert_with_options(
         set_invalid_argument_message(error_message);
         return LanceDBError::InvalidArgument;
     };
-    let on_columns: Vec<&str> = column_names.iter().map(String::as_str).collect();
 
     let Some(settings) = parse_merge_insert_options(
         options,
@@ -1153,9 +1152,9 @@ pub unsafe extern "C" fn lancedb_table_merge_insert_with_options(
     };
 
     match execute_merge_insert(
-        &(*table).inner,
+        (*table).inner.clone(),
         data_box.into_inner(),
-        &on_columns,
+        column_names,
         settings,
     ) {
         Ok(merge_result) => {
@@ -1282,7 +1281,7 @@ unsafe fn execute_update(
             return LanceDBError::InvalidArgument;
         }
 
-        assignments.push((column, expression));
+        assignments.push((column.to_string(), expression.to_string()));
     }
 
     let predicate = if predicate.is_null() {
@@ -1296,14 +1295,13 @@ unsafe fn execute_update(
         if predicate.is_empty() {
             None
         } else {
-            Some(predicate)
+            Some(predicate.to_string())
         }
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(async {
+    match run_blocking(async move {
         let mut builder = tbl.update();
         if let Some(predicate) = predicate {
             builder = builder.only_if(predicate);
@@ -1568,10 +1566,9 @@ pub unsafe extern "C" fn lancedb_table_version(table: *const LanceDBTable) -> u6
         return 0;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    runtime.block_on(tbl.version()).unwrap_or(0)
+    run_blocking(async move { tbl.version().await }).unwrap_or(0)
 }
 
 /// Get table version, preserving failures
@@ -1597,10 +1594,9 @@ pub unsafe extern "C" fn lancedb_table_version_with_status(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.version()) {
+    match run_blocking(async move { tbl.version().await }) {
         Ok(version) => {
             *version_out = version;
             LanceDBError::Success
@@ -1625,10 +1621,9 @@ pub unsafe extern "C" fn lancedb_table_count_rows(table: *const LanceDBTable) ->
         return 0;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.count_rows(None)) {
+    match run_blocking(async move { tbl.count_rows(None).await }) {
         Ok(count) => count as u64,
         Err(_) => 0,
     }
@@ -1657,10 +1652,9 @@ pub unsafe extern "C" fn lancedb_table_count_rows_with_status(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.count_rows(None)) {
+    match run_blocking(async move { tbl.count_rows(None).await }) {
         Ok(count) => {
             *count_out = count;
             LanceDBError::Success
@@ -1706,10 +1700,9 @@ pub unsafe extern "C" fn lancedb_table_count_rows_filtered(
         Some(filter.to_owned())
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.count_rows(filter)) {
+    match run_blocking(async move { tbl.count_rows(filter).await }) {
         Ok(count) => {
             *count_out = count;
             LanceDBError::Success
@@ -1772,19 +1765,18 @@ pub unsafe extern "C" fn lancedb_table_stats(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
-
-    let stats = match runtime.block_on(tbl.stats()) {
-        Ok(stats) => stats,
-        Err(e) => return handle_error(&e, error_message),
-    };
+    let tbl = (*table).inner.clone();
 
     // The SDK's native stats already count the rows recorded in the deletion
     // files of the underlying lance dataset, so reuse that count instead of
     // reading the dataset again. Remote tables do not expose their dataset,
     // so their count stays unknown even if the SDK reports one.
-    let num_deleted_rows = if tbl.dataset().is_some() {
+    let is_native = tbl.dataset().is_some();
+    let stats = match run_blocking(async move { tbl.stats().await }) {
+        Ok(stats) => stats,
+        Err(e) => return handle_error(&e, error_message),
+    };
+    let num_deleted_rows = if is_native {
         stats.num_deleted_rows.map_or(-1, |count| count as i64)
     } else {
         -1
@@ -1852,10 +1844,10 @@ unsafe fn execute_sql_delete(
         return LanceDBError::InvalidArgument;
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
+    let predicate = predicate_str.to_string();
 
-    match runtime.block_on(tbl.delete(predicate_str)) {
+    match run_blocking(async move { tbl.delete(&predicate).await }) {
         Ok(delete_result) => {
             if !result_out.is_null() {
                 *result_out = LanceDBDeleteResult {
@@ -1890,10 +1882,9 @@ unsafe fn execute_df_delete(
         set_invalid_argument_message(error_message);
         return LanceDBError::InvalidArgument;
     }
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.delete(&expr_box.inner)) {
+    match run_blocking(async move { tbl.delete(&expr_box.inner).await }) {
         Ok(delete_result) => {
             if !result_out.is_null() {
                 *result_out = LanceDBDeleteResult {
@@ -2023,8 +2014,7 @@ pub unsafe extern "C" fn lancedb_table_nearest_to(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
     let vec_slice = std::slice::from_raw_parts(vector, dimension);
     let vec_data: Vec<f32> = vec_slice.to_vec();
 
@@ -2032,7 +2022,7 @@ pub unsafe extern "C" fn lancedb_table_nearest_to(
         None
     } else {
         match CStr::from_ptr(column).to_str() {
-            Ok(s) => Some(s),
+            Ok(s) => Some(s.to_string()),
             Err(_) => {
                 set_invalid_argument_message(error_message);
                 return LanceDBError::InvalidArgument;
@@ -2040,11 +2030,11 @@ pub unsafe extern "C" fn lancedb_table_nearest_to(
         }
     };
 
-    match runtime.block_on(async {
+    match run_blocking(async move {
         let mut query = tbl.query().limit(limit).nearest_to(vec_data)?;
 
         if let Some(col) = column_name {
-            query = query.column(col);
+            query = query.column(&col);
         }
 
         let batches: Vec<RecordBatch> = query.execute().await?.try_collect().await?;
@@ -2139,11 +2129,10 @@ pub unsafe extern "C" fn lancedb_table_list_versions(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
     let include_metadata = !metadata_out.is_null();
 
-    match runtime.block_on(tbl.list_versions()) {
+    match run_blocking(async move { tbl.list_versions().await }) {
         Ok(versions) => {
             let count = versions.len();
             *count_out = count;
@@ -2398,9 +2387,8 @@ pub unsafe extern "C" fn lancedb_table_checkout(
     }
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    match runtime.block_on(async move { tbl.checkout(version).await }) {
+    match run_blocking(async move { tbl.checkout(version).await }) {
         Ok(()) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }
@@ -2433,9 +2421,8 @@ pub unsafe extern "C" fn lancedb_table_checkout_tag(
     let tag = tag_str.to_string();
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    match runtime.block_on(async move { tbl.checkout_tag(&tag).await }) {
+    match run_blocking(async move { tbl.checkout_tag(&tag).await }) {
         Ok(()) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }
@@ -2460,9 +2447,8 @@ pub unsafe extern "C" fn lancedb_table_checkout_latest(
     }
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    match runtime.block_on(async move { tbl.checkout_latest().await }) {
+    match run_blocking(async move { tbl.checkout_latest().await }) {
         Ok(()) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }
@@ -2487,9 +2473,8 @@ pub unsafe extern "C" fn lancedb_table_restore(
     }
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    match runtime.block_on(async move { tbl.restore().await }) {
+    match run_blocking(async move { tbl.restore().await }) {
         Ok(()) => LanceDBError::Success,
         Err(e) => handle_error(&e, error_message),
     }
@@ -2518,9 +2503,8 @@ pub unsafe extern "C" fn lancedb_table_list_tags(
     }
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    let tags = match runtime.block_on(async move {
+    let tags = match run_blocking(async move {
         let tags = tbl.tags().await?;
         tags.list().await
     }) {
@@ -2612,9 +2596,8 @@ pub unsafe extern "C" fn lancedb_table_get_tag_version(
     let tag = tag_str.to_string();
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    match runtime.block_on(async move {
+    match run_blocking(async move {
         let tags = tbl.tags().await?;
         tags.get_version(&tag).await
     }) {
@@ -2654,9 +2637,8 @@ pub unsafe extern "C" fn lancedb_table_create_tag(
     let tag = tag_str.to_string();
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    match runtime.block_on(async move {
+    match run_blocking(async move {
         let mut tags = tbl.tags().await?;
         tags.create(&tag, version).await
     }) {
@@ -2692,9 +2674,8 @@ pub unsafe extern "C" fn lancedb_table_delete_tag(
     let tag = tag_str.to_string();
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    match runtime.block_on(async move {
+    match run_blocking(async move {
         let mut tags = tbl.tags().await?;
         tags.delete(&tag).await
     }) {
@@ -2731,9 +2712,8 @@ pub unsafe extern "C" fn lancedb_table_update_tag(
     let tag = tag_str.to_string();
 
     let tbl = (*table).inner.clone();
-    let runtime = get_runtime();
 
-    match runtime.block_on(async move {
+    match run_blocking(async move {
         let mut tags = tbl.tags().await?;
         tags.update(&tag, version).await
     }) {
@@ -2869,7 +2849,7 @@ pub unsafe extern "C" fn lancedb_table_create_branch(
     let name = name.to_string();
     let tbl = (*table).inner.clone();
 
-    match get_runtime().block_on(async move { tbl.create_branch(&name, from).await }) {
+    match run_blocking(async move { tbl.create_branch(&name, from).await }) {
         Ok(branch) => {
             *table_out = Box::into_raw(Box::new(LanceDBTable { inner: branch }));
             LanceDBError::Success
@@ -2916,7 +2896,7 @@ pub unsafe extern "C" fn lancedb_table_checkout_branch(
     let name = name.to_string();
     let tbl = (*table).inner.clone();
 
-    match get_runtime().block_on(async move { tbl.checkout_branch(&name, version).await }) {
+    match run_blocking(async move { tbl.checkout_branch(&name, version).await }) {
         Ok(branch) => {
             *table_out = Box::into_raw(Box::new(LanceDBTable { inner: branch }));
             LanceDBError::Success
@@ -2948,11 +2928,10 @@ pub unsafe extern "C" fn lancedb_table_list_branches(
     }
 
     let tbl = (*table).inner.clone();
-    let mut branches: Vec<_> =
-        match get_runtime().block_on(async move { tbl.list_branches().await }) {
-            Ok(branches) => branches.into_iter().collect(),
-            Err(error) => return handle_error(&error, error_message),
-        };
+    let mut branches: Vec<_> = match run_blocking(async move { tbl.list_branches().await }) {
+        Ok(branches) => branches.into_iter().collect(),
+        Err(error) => return handle_error(&error, error_message),
+    };
     branches.sort_by(|left, right| left.0.cmp(&right.0));
 
     // Convert everything before allocating so that a string conversion failure
@@ -3161,7 +3140,7 @@ pub unsafe extern "C" fn lancedb_table_delete_branch(
     let name = name.to_string();
     let tbl = (*table).inner.clone();
 
-    match get_runtime().block_on(async move { tbl.delete_branch(&name).await }) {
+    match run_blocking(async move { tbl.delete_branch(&name).await }) {
         Ok(()) => LanceDBError::Success,
         Err(error) => handle_error(&error, error_message),
     }
@@ -3242,7 +3221,6 @@ pub unsafe extern "C" fn lancedb_table_get_metadata(
     }
 
     let tbl = &(*table).inner;
-    let runtime = get_runtime();
 
     let ds = match tbl.dataset() {
         Some(ds) => ds,
@@ -3252,16 +3230,9 @@ pub unsafe extern "C" fn lancedb_table_get_metadata(
         }
     };
 
-    let guard = match runtime.block_on(ds.get()) {
-        Ok(g) => g,
-        Err(e) => return handle_error(&e, error_message),
-    };
-
-    let metadata = &guard.manifest().table_metadata;
-
-    // Collect matching entries: either filtered or all
-    let entries: Vec<(&str, &str)> = if !filter_keys.is_null() && filter_count > 0 {
-        let mut result = Vec::with_capacity(filter_count);
+    // Parse the filter keys synchronously (raw pointers stay on this thread)
+    let filter: Option<Vec<String>> = if !filter_keys.is_null() && filter_count > 0 {
+        let mut keys = Vec::with_capacity(filter_count);
         for i in 0..filter_count {
             let key_ptr = *filter_keys.add(i);
             if key_ptr.is_null() {
@@ -3272,16 +3243,33 @@ pub unsafe extern "C" fn lancedb_table_get_metadata(
                 set_invalid_argument_message(error_message);
                 return LanceDBError::InvalidArgument;
             };
-            if let Some(value) = metadata.get(key_str) {
-                result.push((key_str, value.as_str()));
-            }
+            keys.push(key_str.to_string());
         }
-        result
+        Some(keys)
     } else {
-        metadata
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect()
+        None
+    };
+
+    // The dataset read guard cannot leave the worker thread: copy the
+    // matching entries out while holding it.
+    let ds = ds.clone();
+    let entries: Vec<(String, String)> = match run_blocking(async move {
+        let guard = ds.get().await?;
+        let metadata = &guard.manifest().table_metadata;
+        let entries = match &filter {
+            Some(keys) => keys
+                .iter()
+                .filter_map(|k| metadata.get(k).map(|v| (k.clone(), v.clone())))
+                .collect(),
+            None => metadata
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        Ok(entries)
+    }) {
+        Ok(entries) => entries,
+        Err(e) => return handle_error(&e, error_message),
     };
 
     let count = entries.len();
@@ -3309,8 +3297,8 @@ pub unsafe extern "C" fn lancedb_table_get_metadata(
     }
 
     for (i, (key, value)) in entries.iter().enumerate() {
-        let c_key = CString::new(*key).unwrap_or_default();
-        let c_value = CString::new(*value).unwrap_or_default();
+        let c_key = CString::new(key.as_str()).unwrap_or_default();
+        let c_value = CString::new(value.as_str()).unwrap_or_default();
         *keys_array.add(i) = c_key.into_raw();
         *values_array.add(i) = c_value.into_raw();
     }
@@ -3369,7 +3357,6 @@ pub unsafe extern "C" fn lancedb_table_set_metadata(
     }
 
     let tbl = &(*table).inner;
-    let runtime = get_runtime();
 
     let ds = match tbl.dataset() {
         Some(ds) => ds,
@@ -3379,7 +3366,8 @@ pub unsafe extern "C" fn lancedb_table_set_metadata(
         }
     };
 
-    match runtime.block_on(async {
+    let ds = ds.clone();
+    match run_blocking(async move {
         ds.ensure_mutable()?;
         let mut dataset = (*ds.get().await?).clone();
         dataset.update_metadata(entries).await?;
@@ -3434,7 +3422,6 @@ pub unsafe extern "C" fn lancedb_table_delete_metadata(
     }
 
     let tbl = &(*table).inner;
-    let runtime = get_runtime();
 
     let ds = match tbl.dataset() {
         Some(ds) => ds,
@@ -3444,7 +3431,8 @@ pub unsafe extern "C" fn lancedb_table_delete_metadata(
         }
     };
 
-    match runtime.block_on(async {
+    let ds = ds.clone();
+    match run_blocking(async move {
         ds.ensure_mutable()?;
         let mut dataset = (*ds.get().await?).clone();
         dataset.update_metadata(entries).await?;
@@ -3657,12 +3645,12 @@ unsafe fn parse_column_alteration(
 /// Run the SDK alter-columns operation and report its commit version.
 unsafe fn apply_column_alterations(
     table: *const LanceDBTable,
-    alterations: &[ColumnAlteration],
+    alterations: Vec<ColumnAlteration>,
     version_out: *mut u64,
     error_message: *mut *mut c_char,
 ) -> LanceDBError {
-    let tbl = &(*table).inner;
-    let result = get_runtime().block_on(tbl.base_table().alter_columns(alterations));
+    let tbl = (*table).inner.clone();
+    let result = run_blocking(async move { tbl.base_table().alter_columns(&alterations).await });
 
     match result {
         Ok(result) => {
@@ -3719,11 +3707,12 @@ pub unsafe extern "C" fn lancedb_table_add_columns(
         transforms.push((name.to_string(), expression.to_string()));
     }
 
-    let tbl = &(*table).inner;
-    let result = get_runtime().block_on(
+    let tbl = (*table).inner.clone();
+    let result = run_blocking(async move {
         tbl.base_table()
-            .add_columns(NewColumnTransform::SqlExpressions(transforms), None),
-    );
+            .add_columns(NewColumnTransform::SqlExpressions(transforms), None)
+            .await
+    });
 
     match result {
         Ok(result) => {
@@ -3767,11 +3756,12 @@ pub unsafe extern "C" fn lancedb_table_add_columns_all_nulls(
         return LanceDBError::InvalidArgument;
     }
 
-    let tbl = &(*table).inner;
-    let result = get_runtime().block_on(
+    let tbl = (*table).inner.clone();
+    let result = run_blocking(async move {
         tbl.base_table()
-            .add_columns(NewColumnTransform::AllNulls(Arc::new(schema)), None),
-    );
+            .add_columns(NewColumnTransform::AllNulls(Arc::new(schema)), None)
+            .await
+    });
 
     match result {
         Ok(result) => {
@@ -3824,7 +3814,7 @@ pub unsafe extern "C" fn lancedb_table_alter_columns(
         parsed_alterations.push(column);
     }
 
-    apply_column_alterations(table, &parsed_alterations, version_out, error_message)
+    apply_column_alterations(table, parsed_alterations, version_out, error_message)
 }
 
 /// Alter column names, nullability, and data types
@@ -3877,7 +3867,7 @@ pub unsafe extern "C" fn lancedb_table_alter_columns_with_cast(
         parsed_alterations.push(column);
     }
 
-    apply_column_alterations(table, &parsed_alterations, version_out, error_message)
+    apply_column_alterations(table, parsed_alterations, version_out, error_message)
 }
 
 /// Drop columns from a table
@@ -3913,11 +3903,14 @@ pub unsafe extern "C" fn lancedb_table_drop_columns(
             set_invalid_argument_message(error_message);
             return LanceDBError::InvalidArgument;
         }
-        column_names.push(name);
+        column_names.push(name.to_string());
     }
 
-    let tbl = &(*table).inner;
-    let result = get_runtime().block_on(tbl.base_table().drop_columns(&column_names));
+    let tbl = (*table).inner.clone();
+    let result = run_blocking(async move {
+        let column_names: Vec<&str> = column_names.iter().map(String::as_str).collect();
+        tbl.base_table().drop_columns(&column_names).await
+    });
 
     match result {
         Ok(result) => {
@@ -4009,8 +4002,12 @@ pub unsafe extern "C" fn lancedb_table_update_field_metadata(
         parsed_updates.push(field_update);
     }
 
-    let tbl = &(*table).inner;
-    let result = get_runtime().block_on(tbl.base_table().update_field_metadata(&parsed_updates));
+    let tbl = (*table).inner.clone();
+    let result = run_blocking(async move {
+        tbl.base_table()
+            .update_field_metadata(&parsed_updates)
+            .await
+    });
 
     match result {
         Ok(result) => {

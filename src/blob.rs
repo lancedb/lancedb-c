@@ -10,8 +10,10 @@
 //! acquired for a handle, so later cleanup or external changes can invalidate
 //! it.
 
+use std::future::Future;
 use std::os::raw::c_char;
 use std::ptr;
+use std::sync::Arc;
 
 use arrow_array::ffi::FFI_ArrowArray;
 use arrow_array::{
@@ -23,16 +25,18 @@ use arrow_schema::{DataType, Field, Fields, Schema};
 use lancedb_sdk::blob::{BlobDescriptor, BlobDescriptorSource, BlobFile};
 
 use crate::arrow_ffi::import_descriptor_struct_array;
-use crate::connection::{get_runtime, LanceDBTable};
+use crate::connection::LanceDBTable;
 use crate::error::{
     clear_error_message, handle_blob_file_error, handle_error, set_custom_error_message,
     set_invalid_argument_message, set_unknown_error_message, LanceDBError,
 };
+use crate::runtime::{run_blocking, run_blocking_infallible};
 use crate::table::{borrowed_slice, required_c_string};
 
 /// Opaque handle to one lazy blob file
 pub struct LanceDBBlobFile {
-    inner: BlobFile,
+    // Shared with the runtime task that runs an operation on the file
+    inner: Arc<BlobFile>,
 }
 
 /// Bytes of one blob read owned by LanceDB
@@ -102,7 +106,11 @@ unsafe fn publish_blob_files(
     }
 
     for (index, file) in files.into_iter().enumerate() {
-        let handle = file.map(|file| Box::into_raw(Box::new(LanceDBBlobFile { inner: file })));
+        let handle = file.map(|file| {
+            Box::into_raw(Box::new(LanceDBBlobFile {
+                inner: Arc::new(file),
+            }))
+        });
         *array.add(index) = handle.unwrap_or(ptr::null_mut());
     }
 
@@ -173,8 +181,10 @@ pub unsafe extern "C" fn lancedb_table_fetch_blob_files(
         return LanceDBError::InvalidArgument;
     };
 
-    let tbl = &(*table).inner;
-    match get_runtime().block_on(tbl.fetch_blob_files(column, row_ids)) {
+    let tbl = (*table).inner.clone();
+    let column = column.to_string();
+    let row_ids = row_ids.to_vec();
+    match run_blocking(async move { tbl.fetch_blob_files(column, &row_ids).await }) {
         Ok(files) => publish_blob_files(files, files_out, count_out, error_message),
         Err(error) => handle_error(&error, error_message),
     }
@@ -513,10 +523,12 @@ pub unsafe extern "C" fn lancedb_table_open_blob_file(
         }
     };
 
-    let tbl = &(*table).inner;
-    match get_runtime().block_on(tbl.open_blob_file(&descriptor)) {
+    let tbl = (*table).inner.clone();
+    match run_blocking(async move { tbl.open_blob_file(&descriptor).await }) {
         Ok(file) => {
-            *file_out = Box::into_raw(Box::new(LanceDBBlobFile { inner: file }));
+            *file_out = Box::into_raw(Box::new(LanceDBBlobFile {
+                inner: Arc::new(file),
+            }));
             LanceDBError::Success
         }
         Err(error) => handle_error(&error, error_message),
@@ -626,6 +638,25 @@ pub unsafe extern "C" fn lancedb_blob_file_position(
     LanceDBError::Success
 }
 
+/// Run one blob file operation on the runtime's worker threads.
+///
+/// Blob files report `lance::Error`, which keeps its own C mapping, while a
+/// failure of the runtime itself is reported like on every other entry point.
+unsafe fn run_blob_file_operation<F, T>(
+    operation: F,
+    error_message: *mut *mut c_char,
+) -> Result<T, LanceDBError>
+where
+    F: Future<Output = lance::Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    match run_blocking_infallible(operation) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(handle_blob_file_error(error, error_message)),
+        Err(error) => Err(handle_error(&error, error_message)),
+    }
+}
+
 /// Move the read cursor to a byte offset inside the blob.
 ///
 /// The SDK accepts an offset past the end of the blob; a later read then returns
@@ -648,9 +679,10 @@ pub unsafe extern "C" fn lancedb_blob_file_seek(
         return LanceDBError::InvalidArgument;
     }
 
-    match get_runtime().block_on((*file).inner.seek(position)) {
+    let file = (*file).inner.clone();
+    match run_blob_file_operation(async move { file.seek(position).await }, error_message) {
         Ok(()) => LanceDBError::Success,
-        Err(error) => handle_blob_file_error(error, error_message),
+        Err(code) => code,
     }
 }
 
@@ -684,12 +716,13 @@ pub unsafe extern "C" fn lancedb_blob_file_read(
         return LanceDBError::InvalidArgument;
     }
 
-    match get_runtime().block_on((*file).inner.read()) {
+    let file = (*file).inner.clone();
+    match run_blob_file_operation(async move { file.read().await }, error_message) {
         Ok(bytes) => {
             publish_blob_buffer(&bytes, buffer_out);
             LanceDBError::Success
         }
-        Err(error) => handle_blob_file_error(error, error_message),
+        Err(code) => code,
     }
 }
 
@@ -736,12 +769,16 @@ pub unsafe extern "C" fn lancedb_blob_file_read_range(
         );
     };
 
-    match get_runtime().block_on((*file).inner.read_range(offset..end)) {
+    let file = (*file).inner.clone();
+    match run_blob_file_operation(
+        async move { file.read_range(offset..end).await },
+        error_message,
+    ) {
         Ok(bytes) => {
             publish_blob_buffer(&bytes, buffer_out);
             LanceDBError::Success
         }
-        Err(error) => handle_blob_file_error(error, error_message),
+        Err(code) => code,
     }
 }
 
@@ -767,8 +804,9 @@ pub unsafe extern "C" fn lancedb_blob_file_close(
         return LanceDBError::InvalidArgument;
     }
 
-    match get_runtime().block_on((*file).inner.close()) {
+    let file = (*file).inner.clone();
+    match run_blob_file_operation(async move { file.close().await }, error_message) {
         Ok(()) => LanceDBError::Success,
-        Err(error) => handle_blob_file_error(error, error_message),
+        Err(code) => code,
     }
 }
