@@ -100,13 +100,19 @@ if(CMAKE_CROSSCOMPILING AND NOT RUST_TARGET_TRIPLE)
   endif()
 endif()
 
-# Cargo writes every Rust artifact into one target directory. CI points this
-# at the repository root so its Rust cache restores the same directory the
-# CMake builds write; local builds keep the default inside the build tree.
+# Cargo writes every Rust artifact into one target directory. When the caller
+# already sets CARGO_TARGET_DIR in the environment, inherit it by default so
+# separate CMake build directories reuse compiled Rust dependencies instead of
+# rebuilding from scratch; otherwise keep the default inside the build tree.
 # A relative value resolves against the build directory so Cargo, Ninja and
 # the install rules all name the same absolute path. The cache entry is a
 # STRING so CMake keeps the typed value as written.
-set(LANCEDB_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/target" CACHE STRING
+if(DEFINED ENV{CARGO_TARGET_DIR} AND NOT "$ENV{CARGO_TARGET_DIR}" STREQUAL "")
+  set(_lancedb_default_cargo_target_dir "$ENV{CARGO_TARGET_DIR}")
+else()
+  set(_lancedb_default_cargo_target_dir "${CMAKE_BINARY_DIR}/target")
+endif()
+set(LANCEDB_CARGO_TARGET_DIR "${_lancedb_default_cargo_target_dir}" CACHE STRING
   "Cargo target directory used by all Rust builds; a relative path resolves against the build directory")
 if("${LANCEDB_CARGO_TARGET_DIR}" STREQUAL "")
   message(FATAL_ERROR "LANCEDB_CARGO_TARGET_DIR must name a directory")
@@ -290,7 +296,13 @@ elseif(UNIX)
 endif()
 
 # rust-lib target
-set(CARGO_BUILD_COMMAND cargo rustc ${RUST_BUILD_TYPE} ${RUST_TARGET_OPT} --package lancedb-c --lib --target-dir "${LANCEDB_CARGO_TARGET_DIR}")
+# When building shared libraries, skip archiving the large staticlib unless
+# static builds are requested.
+set(LANCEDB_RUST_CRATE_TYPE_OPT)
+if(BUILD_SHARED_LIBS)
+  set(LANCEDB_RUST_CRATE_TYPE_OPT --crate-type cdylib)
+endif()
+set(CARGO_BUILD_COMMAND cargo rustc ${RUST_BUILD_TYPE} ${RUST_TARGET_OPT} --package lancedb-c --lib ${LANCEDB_RUST_CRATE_TYPE_OPT} --target-dir "${LANCEDB_CARGO_TARGET_DIR}")
 if(LANCEDB_RUST_LINK_ARGS)
   list(APPEND CARGO_BUILD_COMMAND -- ${LANCEDB_RUST_LINK_ARGS})
 endif()
