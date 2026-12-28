@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright The LanceDB Authors
 
-//! Import an Arrow C Stream as a LanceDB record batch reader
+//! Import Arrow C Streams for table writes and export query results as streams.
 //!
-//! The C stream interface moves a producer's stream into the binding. The
-//! binding validates the callbacks before the move, acquires the schema once,
-//! and leaves the batches to be pulled lazily when a table write consumes the
-//! reader. The standard Arrow structs are declared here as well as in the
-//! public header so this module does not depend on Arrow's private layout.
+//! The standard Arrow structs are declared here as well as in the public
+//! header so this module does not depend on Arrow's private layout.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
+use std::fmt::Display;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
 
 use arrow_array::ffi::{from_ffi_and_data_type, FFI_ArrowArray};
-use arrow_array::{RecordBatch, RecordBatchOptions, RecordBatchReader, StructArray};
+use arrow_array::{Array, RecordBatch, RecordBatchOptions, RecordBatchReader, StructArray};
 use arrow_schema::ffi::FFI_ArrowSchema;
 use arrow_schema::{ArrowError, DataType, Schema, SchemaRef};
+use futures::TryStreamExt;
+use lancedb_sdk::arrow::SendableRecordBatchStream;
 
 use crate::error::{
     clear_error_message, set_custom_error_message, set_invalid_argument_message, LanceDBError,
 };
+use crate::runtime::{run_blocking, run_blocking_infallible};
 use crate::types::LanceDBRecordBatchReader;
 
 /// ABI-compatible struct for ArrowSchema from the Arrow C Data Interface
@@ -141,7 +142,7 @@ impl Drop for ArrowArray {
 }
 
 impl ArrowArrayStream {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             get_schema: None,
             get_next: None,
@@ -216,6 +217,108 @@ fn into_ffi_schema(schema: ArrowSchema) -> FFI_ArrowSchema {
 /// The two structs have identical `repr(C)` layouts, checked above.
 fn into_ffi_array(array: ArrowArray) -> FFI_ArrowArray {
     unsafe { std::mem::transmute::<ArrowArray, FFI_ArrowArray>(array) }
+}
+
+struct ExportedArrowStream {
+    schema: SchemaRef,
+    // Taken during a read and restored only when the worker yields a batch.
+    stream: Option<SendableRecordBatchStream>,
+    last_error: Option<CString>,
+}
+
+impl ExportedArrowStream {
+    fn set_error(&mut self, code: c_int, error: impl Display) -> c_int {
+        self.last_error = CString::new(error.to_string().replace('\0', "\\0")).ok();
+        code
+    }
+}
+
+pub(crate) fn export_query_stream(stream: SendableRecordBatchStream) -> ArrowArrayStream {
+    let data = Box::new(ExportedArrowStream {
+        schema: stream.schema(),
+        stream: Some(stream),
+        last_error: None,
+    });
+    ArrowArrayStream {
+        get_schema: Some(exported_get_schema),
+        get_next: Some(exported_get_next),
+        get_last_error: Some(exported_get_last_error),
+        release: Some(exported_release),
+        private_data: Box::into_raw(data).cast(),
+    }
+}
+
+// The callbacks require a live stream and serialized access as specified by
+// the Arrow C Stream Interface. Arrow's FFI structs have the same layouts as
+// our output structs, so writing them transfers their release callbacks too.
+unsafe extern "C" fn exported_get_schema(
+    stream: *mut ArrowArrayStream,
+    out: *mut ArrowSchema,
+) -> c_int {
+    let data = &mut *(*stream).private_data.cast::<ExportedArrowStream>();
+    data.last_error = None;
+    if out.is_null() {
+        return data.set_error(libc::EINVAL, "get_schema requires an output pointer");
+    }
+    let out = out.cast::<FFI_ArrowSchema>();
+    out.write(FFI_ArrowSchema::empty());
+
+    let schema = data.schema.clone();
+    match run_blocking(async move { Ok(FFI_ArrowSchema::try_from(schema.as_ref())?) }) {
+        Ok(schema) => {
+            out.write(schema);
+            0
+        }
+        Err(error) => data.set_error(libc::EIO, error),
+    }
+}
+
+unsafe extern "C" fn exported_get_next(
+    stream: *mut ArrowArrayStream,
+    out: *mut ArrowArray,
+) -> c_int {
+    let data = &mut *(*stream).private_data.cast::<ExportedArrowStream>();
+    data.last_error = None;
+    if out.is_null() {
+        return data.set_error(libc::EINVAL, "get_next requires an output pointer");
+    }
+    let out = out.cast::<FFI_ArrowArray>();
+    out.write(FFI_ArrowArray::empty());
+    let Some(mut batches) = data.stream.take() else {
+        return 0;
+    };
+
+    // Poll and export one batch on a worker. Only owned Rust data crosses the
+    // runtime boundary; the consumer's output pointer stays on its thread.
+    match run_blocking(async move {
+        let Some(batch) = batches.try_next().await? else {
+            return Ok(None);
+        };
+        let array = StructArray::from(batch);
+        Ok(Some((batches, FFI_ArrowArray::new(&array.to_data()))))
+    }) {
+        Ok(Some((batches, array))) => {
+            data.stream = Some(batches);
+            out.write(array);
+            0
+        }
+        Ok(None) => 0,
+        Err(error) => data.set_error(libc::EIO, error),
+    }
+}
+
+unsafe extern "C" fn exported_get_last_error(stream: *mut ArrowArrayStream) -> *const c_char {
+    let data = &*(*stream).private_data.cast::<ExportedArrowStream>();
+    data.last_error
+        .as_ref()
+        .map_or(ptr::null(), |error| error.as_ptr())
+}
+
+unsafe extern "C" fn exported_release(stream: *mut ArrowArrayStream) {
+    let data = Box::from_raw((*stream).private_data.cast::<ExportedArrowStream>());
+    stream.write(ArrowArrayStream::empty());
+    // Drop the remaining SDK stream on a worker without reading any more batches.
+    let _ = run_blocking_infallible(async move { drop(data) });
 }
 
 /// A failure while acquiring and importing the stream schema

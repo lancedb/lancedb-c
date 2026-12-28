@@ -6201,6 +6201,40 @@ LanceDBError lancedb_query_result_to_arrow(
 );
 
 /**
+ * Move a query result into a lazy Arrow C Stream
+ *
+ * @param result - pointer to LanceDBQueryResult, consumed on success
+ * @param stream_out - writable storage for an ArrowArrayStream. The storage
+ *                     may be uninitialized or released and must hold no live stream.
+ * @param error_message - optional pointer to receive detailed error message (NULL to ignore)
+ * @return LANCEDB_SUCCESS, or LANCEDB_INVALID_ARGUMENT if result or stream_out is NULL
+ *
+ * On failure, a supplied stream_out is cleared and the caller still owns the
+ * result. Free a conversion error message with lancedb_free_string().
+ *
+ * On success, the caller owns the stream, and the result handle is invalid.
+ * Call get_schema for the result schema, including for an empty result, and
+ * get_next to pull one batch at a time. Each call to get_next waits for the SDK
+ * to yield a batch, reach the end, or fail. A zero return with a NULL array
+ * release callback marks the end. A zero-row batch has a release callback.
+ *
+ * get_schema and get_next return a nonzero errno code on failure. Retrieve the
+ * diagnostic with get_last_error before the next schema or read call, or the
+ * stream's release. The stream owns that string, so copy it if needed later.
+ * A failure while pulling a batch ends iteration.
+ *
+ * Serialize callbacks on each stream and invoke them outside Tokio async
+ * contexts. Release the stream exactly once, even when stopping before the
+ * end. Release drops the remaining SDK stream without reading it to the end.
+ * The caller retains the stream struct storage. Each schema and batch has its
+ * own release callback and can outlive the stream.
+ */
+LanceDBError lancedb_query_result_to_arrow_stream(
+    LanceDBQueryResult* result,
+    struct ArrowArrayStream* stream_out,
+    char** error_message);
+
+/**
  * Convert a query result into an Arrow IPC file
  *
  * @param result - pointer to LanceDBQueryResult (consumed by this function on every

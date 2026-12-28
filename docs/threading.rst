@@ -55,8 +55,13 @@ new header. Code that used the function must:
 Arrow C Stream callbacks
 ------------------------
 
-The schema is acquired synchronously on the calling thread before
-``lancedb_record_batch_reader_from_arrow_stream()`` returns. Calls on one stream
+For an exported query stream, the caller invokes and serializes callbacks
+outside Tokio async contexts. The schema export, each batch read, and the
+release of the underlying query stream run synchronously through the library's
+runtime bridge. SDK work runs on a worker while the calling thread waits.
+
+For an imported stream, ``lancedb_record_batch_reader_from_arrow_stream()``
+acquires the schema synchronously on the calling thread. Calls on one stream
 are serialized. After the import, callbacks may run on SDK worker threads, and
 release may run on a worker or on the thread that frees the reader. The schema
 and each returned array are independently owned. Arrays may be released after

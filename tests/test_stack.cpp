@@ -133,6 +133,31 @@ void vector_search_job(StackJob& job) {
   if (schema) lancedb_free_arrow_schema(schema);
 }
 
+void query_stream_job(StackJob& job) {
+  LanceDBQuery* query = lancedb_query_new(job.table);
+  LanceDBQueryResult* result = nullptr;
+  job.result = lancedb_query_execute_with_status(query, &result, &job.error_message);
+  if (job.result != LANCEDB_SUCCESS) return;
+
+  ArrowArrayStream stream{};
+  job.result = lancedb_query_result_to_arrow_stream(result, &stream, &job.error_message);
+  if (job.result != LANCEDB_SUCCESS) {
+    lancedb_query_result_free(result);
+    return;
+  }
+
+  ArrowSchema schema{};
+  ArrowArray batch{};
+  if (stream.get_schema(&stream, &schema) != 0 || stream.get_next(&stream, &batch) != 0) {
+    job.result = LANCEDB_ARROW;
+  } else if (batch.release) {
+    job.count = static_cast<uint64_t>(batch.length);
+  }
+  stream.release(&stream);
+  if (schema.release) schema.release(&schema);
+  if (batch.release) batch.release(&batch);
+}
+
 void scalar_index_job(StackJob& job) {
   const char* columns[] = {"key"};
   job.result = lancedb_table_create_scalar_index(job.table, columns, 1, LANCEDB_INDEX_BTREE,
@@ -193,6 +218,14 @@ TEST_CASE_METHOD(LanceDBFixture, "LanceDB operations from a 256 KiB stack", "[st
     INFO(error_text(job));
     REQUIRE(job.result == LANCEDB_SUCCESS);
     REQUIRE(job.count >= 1);
+  }
+
+  SECTION("Arrow C Stream query read and release") {
+    StackJob job{query_stream_job, table};
+    run_on_small_stack(job);
+    INFO(error_text(job));
+    REQUIRE(job.result == LANCEDB_SUCCESS);
+    REQUIRE(job.count == row_num);
   }
 
   SECTION("scalar index creation") {

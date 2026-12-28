@@ -358,9 +358,10 @@ pure C consumers do not need Arrow C++ headers.
   `lancedb_record_batch_reader_from_arrow()`. If schema import fails, the array
   is still caller-owned; once schema import succeeds, the binding owns the
   array even if a later conversion fails. The schema stays caller-owned.
-- **Arrow C Stream** is for a producer that supplies batches lazily. Import with
-  `lancedb_record_batch_reader_from_arrow_stream()`; the schema is read
-  synchronously, and later callbacks may run on SDK worker threads.
+- **Arrow C Stream** transfers batches on demand. Use `lancedb_query_result_to_arrow_stream()`
+  to export a query result and read one batch at a time with `get_next`. Use
+  `lancedb_record_batch_reader_from_arrow_stream()` to import a producer. Import reads
+  the schema synchronously, and later producer callbacks may run on SDK worker threads.
 - **Arrow IPC** is for bytes already encoded as an IPC file. Use
   `lancedb_record_batch_reader_from_ipc_file()` to read batches and/or a schema.
   Query results can be converted to Arrow arrays or to an IPC buffer with the

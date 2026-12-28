@@ -94,6 +94,15 @@ NULL arrays, a NULL schema and a zero count. On failure all outputs stay clear.
 If any required pointer is NULL, the call returns ``LANCEDB_INVALID_ARGUMENT``
 and does not consume a non-NULL result, so the caller can retry or free it.
 
+``lancedb_query_result_to_arrow_stream()`` moves the result into a caller-provided
+``ArrowArrayStream``. A NULL output pointer leaves the result available to retry
+or free. On success, use the stream's ``release`` callback once, including if you
+stop reading before the end. The caller owns the struct storage. The schema
+and each batch have their own release callbacks and can outlive the stream.
+For a failed schema or batch read, the stream owns the text returned by
+``get_last_error``. Copy it before calling ``get_schema``, ``get_next`` or ``release``
+again if you need it later.
+
 ``lancedb_query_result_to_ipc_file()`` consumes the result and leaves the file
 bytes in a ``LanceDBIpcBuffer``. Free the bytes with
 ``lancedb_ipc_buffer_free()``.
