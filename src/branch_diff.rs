@@ -18,11 +18,12 @@ use lancedb_sdk::table::{
     ColumnChange, ColumnSummary, IndexSummary, RowCountSummary,
 };
 
-use crate::connection::{get_runtime, LanceDBTable};
+use crate::connection::LanceDBTable;
 use crate::error::{
     clear_error_message, handle_error, set_invalid_argument_message, set_unknown_error_message,
     LanceDBError,
 };
+use crate::runtime::run_blocking;
 
 /// One column description in a branch diff
 ///
@@ -470,7 +471,7 @@ pub unsafe extern "C" fn lancedb_table_diff_branch(
 
     let from_branch = from_branch.to_string();
     let table = (*table).inner.clone();
-    let result = get_runtime().block_on(async move { table.diff_branch(&from_branch).await });
+    let result = run_blocking(async move { table.diff_branch(&from_branch).await });
 
     match result {
         Ok(diff) => match convert_branch_diff(diff) {
@@ -534,8 +535,7 @@ pub unsafe extern "C" fn lancedb_table_cherry_pick(
     let from_branch = from_branch.to_string();
     let dry_run = dry_run != 0;
     let table = (*table).inner.clone();
-    let result =
-        get_runtime().block_on(async move { table.cherry_pick(&from_branch, dry_run).await });
+    let result = run_blocking(async move { table.cherry_pick(&from_branch, dry_run).await });
 
     match result {
         Ok(result) => match convert_cherry_pick_result(result) {

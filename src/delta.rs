@@ -11,17 +11,20 @@
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
+use std::sync::Arc;
 
 use lancedb_sdk::table::{DeltaRef, TableDelta};
 
-use crate::connection::{get_runtime, LanceDBTable};
+use crate::connection::LanceDBTable;
 use crate::error::{clear_error_message, handle_error, set_invalid_argument_message, LanceDBError};
 use crate::query::{query_result_from_stream, LanceDBQueryResult};
+use crate::runtime::run_blocking;
 
 /// Opaque handle to a TableDelta
 #[repr(C)]
 pub struct LanceDBTableDelta {
-    inner: TableDelta,
+    // Shared with the runtime task that reads from the delta
+    inner: Arc<TableDelta>,
 }
 
 /// Kind of endpoint a table delta compares
@@ -87,8 +90,8 @@ unsafe fn read_delta_rows(
         return LanceDBError::InvalidArgument;
     }
 
-    let delta = &(*delta).inner;
-    let result = get_runtime().block_on(async {
+    let delta = (*delta).inner.clone();
+    let result = run_blocking(async move {
         match rows {
             DeltaRows::Inserted => delta.inserted_rows().await,
             DeltaRows::Updated => delta.updated_rows().await,
@@ -157,10 +160,12 @@ pub unsafe extern "C" fn lancedb_table_delta(
         Some(end)
     };
 
-    let table = &(*table).inner;
-    match get_runtime().block_on(table.delta(begin, end)) {
+    let table = (*table).inner.clone();
+    match run_blocking(async move { table.delta(begin, end).await }) {
         Ok(delta) => {
-            *delta_out = Box::into_raw(Box::new(LanceDBTableDelta { inner: delta }));
+            *delta_out = Box::into_raw(Box::new(LanceDBTableDelta {
+                inner: Arc::new(delta),
+            }));
             LanceDBError::Success
         }
         Err(error) => handle_error(&error, error_message),

@@ -18,8 +18,9 @@ use std::os::raw::{c_char, c_int};
 
 use lancedb_sdk::table::{CompactionOptions, Duration, OptimizeAction, OptimizeOptions};
 
-use crate::connection::{get_runtime, LanceDBTable};
+use crate::connection::LanceDBTable;
 use crate::error::{handle_error, set_custom_error_message, LanceDBError};
+use crate::runtime::run_blocking;
 
 /// Which [`LanceDBCompactionOptions`] fields carry an override
 ///
@@ -339,10 +340,9 @@ pub unsafe extern "C" fn lancedb_table_optimize_with_action(
         }
     };
 
-    let tbl = &(*table).inner;
-    let runtime = get_runtime();
+    let tbl = (*table).inner.clone();
 
-    match runtime.block_on(tbl.optimize(action)) {
+    match run_blocking(async move { tbl.optimize(action).await }) {
         Ok(stats) => {
             *stats_out = LanceDBOptimizeStats::default();
             if let Some(compaction) = stats.compaction {

@@ -12,6 +12,7 @@ declarations by task so they can be browsed without reading the whole header.
    types
    errors
    configuration
+   runtime
    connection
    session
    table
