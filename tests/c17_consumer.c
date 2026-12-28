@@ -1189,53 +1189,83 @@ static int create_order_by_table(
   return 0;
 }
 
-/* Execute a configured query and copy its int32 id column into ids. */
+/* Execute a configured query and copy its streamed int32 id column into ids. */
 static int execute_order_by_ids(
     LanceDBQuery* query, int32_t* ids, size_t capacity, size_t* count_out) {
   LanceDBQueryResult* result = NULL;
+  struct ArrowArrayStream stream = {0};
+  struct ArrowSchema schema = {0};
+  struct ArrowArray batch = {0};
   char* error_message = NULL;
+  int rc = 0;
+  size_t count = 0;
   LanceDBError status = lancedb_query_execute_with_status(query, &result, &error_message);
   if (status != LANCEDB_SUCCESS || result == NULL || error_message != NULL) {
-    lancedb_free_string(error_message);
-    lancedb_query_result_free(result);
-    return fail("executing the C17 ordering query failed");
+    rc = fail("executing the C17 ordering query failed");
+    goto cleanup;
   }
 
-  struct FFI_ArrowArray** arrays = NULL;
-  struct FFI_ArrowSchema* schema = NULL;
-  size_t batch_count = 0;
-  status = lancedb_query_result_to_arrow(result, &arrays, &schema, &batch_count, &error_message);
-  if (status != LANCEDB_SUCCESS || error_message != NULL) {
-    lancedb_free_string(error_message);
-    lancedb_free_arrow_arrays(arrays, batch_count);
-    lancedb_free_arrow_schema(schema);
-    return fail("reading the C17 ordering result failed");
+  /* A rejected output pointer leaves the result available for a retry. */
+  status = lancedb_query_result_to_arrow_stream(result, NULL, &error_message);
+  if (status != LANCEDB_INVALID_ARGUMENT || error_message == NULL) {
+    rc = fail("the C17 stream export must reject a NULL output pointer");
+    goto cleanup;
+  }
+  lancedb_free_string(error_message);
+  error_message = NULL;
+  status = lancedb_query_result_to_arrow_stream(result, &stream, &error_message);
+  if (status == LANCEDB_SUCCESS) {
+    result = NULL;
+  }
+  if (status != LANCEDB_SUCCESS || error_message != NULL || stream.release == NULL ||
+      stream.get_schema == NULL || stream.get_next == NULL) {
+    rc = fail("exporting the C17 ordering result as a stream failed");
+    goto cleanup;
+  }
+  if (stream.get_schema(&stream, &schema) != 0 || schema.release == NULL ||
+      schema.n_children != 1 || strcmp(schema.children[0]->format, "i") != 0) {
+    rc = fail("the C17 ordering stream has an unexpected schema");
+    goto cleanup;
   }
 
-  size_t count = 0;
-  for (size_t i = 0; i < batch_count; i++) {
-    const struct ArrowArray* batch = (const struct ArrowArray*)arrays[i];
-    if (batch->n_children != 1 || batch->children[0]->n_buffers < 2) {
-      lancedb_free_arrow_arrays(arrays, batch_count);
-      lancedb_free_arrow_schema(schema);
-      return fail("the C17 ordering result has an unexpected shape");
+  for (;;) {
+    if (stream.get_next(&stream, &batch) != 0) {
+      rc = fail("reading a C17 ordering batch failed");
+      goto cleanup;
     }
-    const struct ArrowArray* id_array = batch->children[0];
+    if (batch.release == NULL) {
+      break;
+    }
+    if (batch.n_children != 1 || batch.children[0]->n_buffers < 2) {
+      rc = fail("the C17 ordering batch has an unexpected shape");
+      goto cleanup;
+    }
+    const struct ArrowArray* id_array = batch.children[0];
     const int32_t* values = (const int32_t*)id_array->buffers[1];
     for (int64_t row = 0; row < id_array->length; row++) {
       if (count >= capacity) {
-        lancedb_free_arrow_arrays(arrays, batch_count);
-        lancedb_free_arrow_schema(schema);
-        return fail("the C17 ordering result exceeded the test buffer");
+        rc = fail("the C17 ordering result exceeded the test buffer");
+        goto cleanup;
       }
       ids[count++] = values[id_array->offset + row];
     }
+    batch.release(&batch);
   }
-
-  lancedb_free_arrow_arrays(arrays, batch_count);
-  lancedb_free_arrow_schema(schema);
   *count_out = count;
-  return 0;
+
+cleanup:
+  if (stream.release != NULL) {
+    stream.release(&stream);
+  }
+  if (schema.release != NULL) {
+    schema.release(&schema);
+  }
+  if (batch.release != NULL) {
+    batch.release(&batch);
+  }
+  lancedb_free_string(error_message);
+  lancedb_query_result_free(result);
+  return rc;
 }
 
 static LanceDBQuery* make_order_by_query(

@@ -30,6 +30,7 @@ use lancedb_sdk::rerankers::rrf::RRFReranker;
 use lancedb_sdk::rerankers::NormalizeMethod;
 use lancedb_sdk::{ApproxMode, DistanceType, Table};
 
+use crate::arrow_stream::{export_query_stream, ArrowArrayStream};
 use crate::connection::LanceDBTable;
 use crate::error::{
     clear_error_message, handle_error, set_custom_error_message, set_invalid_argument_message,
@@ -3282,6 +3283,35 @@ pub unsafe extern "C" fn lancedb_query_result_to_arrow(
         }
         Err(error) => handle_error(&error, error_message),
     }
+}
+
+/// Move a query result into a lazy Arrow C Stream.
+///
+/// # Safety
+/// - result must be NULL or a valid handle returned by query execution.
+/// - stream_out must be NULL or a writable slot without a live stream.
+/// - error_message must be NULL or a writable error message slot.
+///
+/// Success consumes the result. A NULL required pointer leaves the result
+/// with the caller and clears any supplied output slot.
+#[no_mangle]
+pub unsafe extern "C" fn lancedb_query_result_to_arrow_stream(
+    result: *mut LanceDBQueryResult,
+    stream_out: *mut ArrowArrayStream,
+    error_message: *mut *mut c_char,
+) -> LanceDBError {
+    clear_error_message(error_message);
+    if result.is_null() || stream_out.is_null() {
+        if !stream_out.is_null() {
+            stream_out.write(ArrowArrayStream::empty());
+        }
+        set_invalid_argument_message(error_message);
+        return LanceDBError::InvalidArgument;
+    }
+
+    let result = Box::from_raw(result);
+    stream_out.write(export_query_stream(result.inner));
+    LanceDBError::Success
 }
 
 /// Convert a query result into an Arrow IPC file

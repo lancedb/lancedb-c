@@ -15,8 +15,22 @@
 #include <atomic>
 #include <cerrno>
 #include <limits>
+#include <utility>
 
 namespace {
+
+struct StreamOwner {
+  ArrowArrayStream stream{};
+
+  StreamOwner() = default;
+  StreamOwner(const StreamOwner&) = delete;
+  StreamOwner& operator=(const StreamOwner&) = delete;
+  ~StreamOwner() {
+    if (stream.release) {
+      stream.release(&stream);
+    }
+  }
+};
 
 // A producer whose schema, batches, errors and callback counts are controlled
 // by the test. The callbacks intentionally run on whatever thread the SDK uses.
@@ -251,6 +265,119 @@ float read_table_value(LanceDBTable* table, const std::string& key) {
 }
 
 }  // namespace
+
+TEST_CASE_METHOD(LanceDBFixture, "Arrow C Stream exports projected query batches",
+                 "[arrow_stream]") {
+  // The default SDK query batch length is 1024 rows.
+  constexpr int rows = 2049;
+  std::unique_ptr<LanceDBTable, decltype(&lancedb_table_free)> table(
+      create_table_with_data("stream_export", rows, 0), lancedb_table_free);
+  REQUIRE(table != nullptr);
+  LanceDBQuery* query = lancedb_query_new(table.get());
+  REQUIRE(query != nullptr);
+  const char* columns[] = {"key"};
+  REQUIRE(lancedb_query_select(query, columns, 1, nullptr) == LANCEDB_SUCCESS);
+  LanceDBQueryResult* result = lancedb_query_execute(query);
+  REQUIRE(result != nullptr);
+
+  StreamOwner owner;
+  REQUIRE(lancedb_query_result_to_arrow_stream(result, &owner.stream, nullptr) == LANCEDB_SUCCESS);
+  table.reset();
+  auto imported = arrow::ImportRecordBatchReader(&owner.stream);
+  REQUIRE(imported.ok());
+  REQUIRE(owner.stream.release == nullptr);
+  auto reader = std::move(imported).ValueOrDie();
+  const auto expected_schema = arrow::schema({arrow::field("key", arrow::utf8())});
+  REQUIRE(reader->schema()->Equals(*expected_schema));
+
+  SECTION("read and verify all batches") {
+    std::vector<std::string> keys;
+    size_t batches = 0;
+    while (true) {
+      std::shared_ptr<arrow::RecordBatch> batch;
+      REQUIRE(reader->ReadNext(&batch).ok());
+      if (!batch) {
+        break;
+      }
+      ++batches;
+      auto column = std::static_pointer_cast<arrow::StringArray>(batch->column(0));
+      for (int64_t row = 0; row < batch->num_rows(); ++row) {
+        keys.push_back(column->GetString(row));
+      }
+    }
+    REQUIRE(batches > 1);
+    std::vector<std::string> expected_keys;
+    for (int row = 0; row < rows; ++row) {
+      expected_keys.push_back("key_" + std::to_string(row));
+    }
+    std::sort(keys.begin(), keys.end());
+    std::sort(expected_keys.begin(), expected_keys.end());
+    REQUIRE(keys == expected_keys);
+  }
+
+  SECTION("release early with a batch and the schema still in use") {
+    std::shared_ptr<arrow::RecordBatch> batch;
+    REQUIRE(reader->ReadNext(&batch).ok());
+    REQUIRE(batch != nullptr);
+    REQUIRE(batch->num_rows() > 0);
+    REQUIRE(batch->num_rows() < rows);
+    auto schema = reader->schema();
+    auto keys = std::static_pointer_cast<arrow::StringArray>(batch->column(0));
+    const auto first_key = keys->GetString(0);
+
+    reader.reset();
+    REQUIRE(schema->Equals(*expected_schema));
+    REQUIRE(batch->ValidateFull().ok());
+    REQUIRE(keys->GetString(0) == first_key);
+  }
+}
+
+TEST_CASE_METHOD(LanceDBFixture, "Arrow C Stream exports the schema of an empty query",
+                 "[arrow_stream]") {
+  create_empty_table("stream_export_empty");
+  std::unique_ptr<LanceDBTable, decltype(&lancedb_table_free)> table(
+      open_table("stream_export_empty"), lancedb_table_free);
+  REQUIRE(table != nullptr);
+  LanceDBQuery* query = lancedb_query_new(table.get());
+  REQUIRE(query != nullptr);
+  const char* columns[] = {"key"};
+  REQUIRE(lancedb_query_select(query, columns, 1, nullptr) == LANCEDB_SUCCESS);
+  LanceDBQueryResult* result = lancedb_query_execute(query);
+  REQUIRE(result != nullptr);
+
+  StreamOwner owner;
+  REQUIRE(lancedb_query_result_to_arrow_stream(result, &owner.stream, nullptr) == LANCEDB_SUCCESS);
+  auto imported = arrow::ImportRecordBatchReader(&owner.stream);
+  REQUIRE(imported.ok());
+  auto reader = std::move(imported).ValueOrDie();
+  REQUIRE(reader->schema()->Equals(*arrow::schema({arrow::field("key", arrow::utf8())})));
+  std::shared_ptr<arrow::RecordBatch> batch;
+  REQUIRE(reader->ReadNext(&batch).ok());
+  REQUIRE(batch == nullptr);
+}
+
+TEST_CASE_METHOD(LanceDBFixture, "Arrow C Stream reports errors when the consumer reads",
+                 "[arrow_stream]") {
+  std::unique_ptr<LanceDBTable, decltype(&lancedb_table_free)> table(
+      create_table_with_data("stream_export_error", 10, 0), lancedb_table_free);
+  REQUIRE(table != nullptr);
+  LanceDBQuery* query = lancedb_query_new(table.get());
+  REQUIRE(query != nullptr);
+  // Planning succeeds. The SDK encounters the invalid cast when evaluating
+  // the rows, so a conversion that eagerly drains the stream would fail.
+  REQUIRE(lancedb_query_where_filter(query, "CAST(key AS INT) = 1", nullptr) == LANCEDB_SUCCESS);
+  LanceDBQueryResult* result = lancedb_query_execute(query);
+  REQUIRE(result != nullptr);
+  StreamOwner owner;
+  REQUIRE(lancedb_query_result_to_arrow_stream(result, &owner.stream, nullptr) == LANCEDB_SUCCESS);
+
+  ArrowArray batch{};
+  REQUIRE(owner.stream.get_next(&owner.stream, &batch) != 0);
+  REQUIRE(batch.release == nullptr);
+  const char* message = owner.stream.get_last_error(&owner.stream);
+  REQUIRE(message != nullptr);
+  REQUIRE_THAT(std::string(message), Catch::Matchers::Contains("Cast error"));
+}
 
 TEST_CASE_METHOD(LanceDBFixture, "Arrow C Stream import creates and adds multi-batch data",
                  "[arrow_stream]") {
