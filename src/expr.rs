@@ -10,8 +10,9 @@ use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 
 use crate::error::set_invalid_argument_message;
+use lancedb_sdk::datafusion::common::Column;
 use lancedb_sdk::datafusion::logical_expr::expr::{BinaryExpr, ScalarFunction};
-use lancedb_sdk::datafusion::logical_expr::{col, lit, Expr, Operator};
+use lancedb_sdk::datafusion::logical_expr::{lit, Expr, Operator};
 
 /// Opaque handle to a DataFusion Expr
 pub struct LanceDBExpr {
@@ -98,7 +99,7 @@ pub unsafe extern "C" fn lancedb_expr_column(name: *const c_char) -> *mut LanceD
     };
 
     Box::into_raw(Box::new(LanceDBExpr {
-        inner: col(name_str),
+        inner: Expr::Column(Column::from_qualified_name_ignore_case(name_str)),
     }))
 }
 
@@ -480,5 +481,147 @@ pub unsafe extern "C" fn lancedb_expr_clone(expr: *const LanceDBExpr) -> *mut La
 pub unsafe extern "C" fn lancedb_expr_free(expr: *mut LanceDBExpr) {
     if !expr.is_null() {
         let _ = Box::from_raw(expr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::ffi::CString;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use arrow_array::{Int64Array, RecordBatch, RecordBatchIterator, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    use futures::TryStreamExt;
+    use lancedb_sdk::datafusion::common::TableReference;
+    use lancedb_sdk::query::{ExecutableQuery, QueryBase};
+
+    use crate::runtime::run_blocking;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir() -> TempDir {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "lancedb-c-expr-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        TempDir(path)
+    }
+
+    fn column_from_c(name: &str) -> Column {
+        let c_name = CString::new(name).unwrap();
+        let expr_ptr = unsafe { lancedb_expr_column(c_name.as_ptr()) };
+        assert!(!expr_ptr.is_null());
+        let expr = unsafe { Box::from_raw(expr_ptr) }.inner;
+        match expr {
+            Expr::Column(col) => col,
+            other => panic!("expected Expr::Column, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn expr_column_preserves_case_and_qualifiers() {
+        assert_eq!(column_from_c("userId"), Column::new_unqualified("userId"));
+        assert_eq!(column_from_c("key"), Column::new_unqualified("key"));
+        assert_eq!(column_from_c(""), Column::new_unqualified(""));
+        assert_eq!(
+            column_from_c("target.key"),
+            Column::new(Some(TableReference::bare("target")), "key")
+        );
+        assert_eq!(
+            column_from_c("target.userId"),
+            Column::new(Some(TableReference::bare("target")), "userId")
+        );
+        assert_eq!(
+            column_from_c("\"userId\""),
+            Column::new_unqualified("userId")
+        );
+        assert_eq!(column_from_c("\"a.b\""), Column::new_unqualified("a.b"));
+        assert!(unsafe { lancedb_expr_column(std::ptr::null()) }.is_null());
+    }
+
+    #[test]
+    fn expr_column_filters_mixed_case_column_and_merge_insert() {
+        let dir = temp_dir();
+        let uri = dir.0.to_string_lossy().into_owned();
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("userId", DataType::Utf8, false),
+            Field::new("value", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(StringArray::from(vec!["u1", "u2"])),
+                Arc::new(Int64Array::from(vec![10, 20])),
+            ],
+        )
+        .unwrap();
+
+        let c_col = CString::new("userId").unwrap();
+        let c_val = CString::new("u2").unwrap();
+        let filter_ptr = unsafe {
+            lancedb_expr_binary(
+                lancedb_expr_column(c_col.as_ptr()),
+                LanceDBBinaryOp::Eq as c_int,
+                lancedb_expr_literal_string(c_val.as_ptr()),
+            )
+        };
+        assert!(!filter_ptr.is_null());
+        let filter_expr = unsafe { Box::from_raw(filter_ptr) }.inner;
+
+        let c_target_col = CString::new("target.userId").unwrap();
+        let c_target_val = CString::new("u1").unwrap();
+        let merge_ptr = unsafe {
+            lancedb_expr_binary(
+                lancedb_expr_column(c_target_col.as_ptr()),
+                LanceDBBinaryOp::Eq as c_int,
+                lancedb_expr_literal_string(c_target_val.as_ptr()),
+            )
+        };
+        assert!(!merge_ptr.is_null());
+        let merge_expr = unsafe { Box::from_raw(merge_ptr) }.inner;
+
+        run_blocking(async move {
+            let conn = lancedb_sdk::connect(&uri).execute().await?;
+            let table = conn.create_table("mixed_case", batch).execute().await?;
+
+            let batches: Vec<RecordBatch> = table
+                .query()
+                .only_if_expr(filter_expr)
+                .execute()
+                .await?
+                .try_collect()
+                .await?;
+            let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+            assert_eq!(total_rows, 1);
+
+            let update_batch = RecordBatch::try_new(
+                schema.clone(),
+                vec![
+                    Arc::new(StringArray::from(vec!["u1", "u2"])),
+                    Arc::new(Int64Array::from(vec![100, 200])),
+                ],
+            )
+            .unwrap();
+            let update_reader = RecordBatchIterator::new(vec![Ok(update_batch)], schema);
+            let mut merge = table.merge_insert(&["userId"]);
+            merge.when_matched_update_all_expr(merge_expr);
+            let merge_res = merge.execute(Box::new(update_reader)).await?;
+            assert_eq!(merge_res.num_updated_rows, 1);
+            Ok(())
+        })
+        .unwrap();
     }
 }
