@@ -8214,7 +8214,11 @@ LanceDBExpr* lancedb_expr_json_contains(LanceDBExpr* json_expr, const char* cons
  * Navigates to a JSON array field using the path, then checks whether the given
  * value expression appears as an element. The quote_value flag controls how the
  * value is adapted:
- * - true: for JSON string arrays: value is wrapped in JSON quotes for matching.
+ * - true: for JSON string arrays: pass the unescaped string value; standard JSON
+ *   escapes (backslash, quote, newline, carriage return, tab, backspace, form feed)
+ *   are applied and the value is wrapped in JSON quotes for matching. Stored JSON
+ *   using alternate escape forms (such as `\u00e9`, `\/`, or `\u0001`) will still not
+ *   match because comparison is against raw JSON text.
  * - false: for JSON number/boolean arrays: value is cast to Utf8.
  *
  * For arrays of non-scalar values (objects, nested arrays), it falls

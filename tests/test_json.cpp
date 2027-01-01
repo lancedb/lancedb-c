@@ -300,6 +300,115 @@ TEST_CASE("JSON matches - json_array_has nested path", "[json]") {
   if (c_schema.release) c_schema.release(&c_schema);
 }
 
+TEST_CASE("JSON matches - json_array_has escaped strings", "[json]") {
+  const char* path[] = {"items"};
+
+  SECTION("Literal values with special JSON characters") {
+    ArrowArray c_array;
+    ArrowSchema c_schema;
+    export_json_batch({
+                          R"({"items":["C:\\Users\\alice","plain"]})",
+                          R"({"items":["say \"hi\""]})",
+                          R"({"items":["line1\nline2\tend"]})",
+                          R"({"items":["literal\\n"]})",
+                          R"({"items":["other"]})",
+                      },
+                      JSON_COL, &c_array, &c_schema);
+
+    auto* ffi_array = reinterpret_cast<FFI_ArrowArray*>(&c_array);
+    auto* ffi_schema = reinterpret_cast<FFI_ArrowSchema*>(&c_schema);
+    FFI_ArrowArray* arrays[] = {ffi_array};
+
+    auto check = [&](const char* needle, std::initializer_list<bool> expected) {
+      LanceDBExpr* expr = lancedb_expr_json_array_has(
+          lancedb_expr_column(JSON_COL), path, 1,
+          lancedb_expr_literal_string(needle),
+          true);
+      REQUIRE(expr != nullptr);
+
+      bool* results = nullptr;
+      size_t count = 0;
+      char* error_message = nullptr;
+      LanceDBError err = lancedb_json_matches(
+          arrays, ffi_schema, 1, expr, &results, &count, &error_message);
+      REQUIRE(err == LANCEDB_SUCCESS);
+      REQUIRE(error_message == nullptr);
+      REQUIRE(count == expected.size());
+      size_t i = 0;
+      for (bool exp : expected) {
+        REQUIRE(results[i++] == exp);
+      }
+      lancedb_free_json_matches(results);
+    };
+
+    check(R"(C:\Users\alice)", {true, false, false, false, false});
+    check(R"(say "hi")", {false, true, false, false, false});
+    check("line1\nline2\tend", {false, false, true, false, false});
+    check(R"(literal\n)", {false, false, false, true, false});
+
+    if (c_array.release) c_array.release(&c_array);
+    if (c_schema.release) c_schema.release(&c_schema);
+  }
+
+  SECTION("Column value expression with special JSON characters") {
+    arrow::StringBuilder json_builder;
+    REQUIRE(json_builder.Append(R"({"items":["C:\\Users\\alice"]})").ok());
+    REQUIRE(json_builder.Append(R"({"items":["say \"hi\""]})").ok());
+    REQUIRE(json_builder.Append(R"({"items":["a\nb\tc"]})").ok());
+    REQUIRE(json_builder.Append(R"({"items":["literal\\n"]})").ok());
+    REQUIRE(json_builder.Append(R"({"items":["other"]})").ok());
+    std::shared_ptr<arrow::Array> json_array;
+    REQUIRE(json_builder.Finish(&json_array).ok());
+
+    arrow::StringBuilder needle_builder;
+    REQUIRE(needle_builder.Append(R"(C:\Users\alice)").ok());
+    REQUIRE(needle_builder.Append(R"(say "hi")").ok());
+    REQUIRE(needle_builder.Append("a\nb\tc").ok());
+    REQUIRE(needle_builder.Append(R"(literal\n)").ok());
+    REQUIRE(needle_builder.Append(R"(C:\Users\bob)").ok());
+    std::shared_ptr<arrow::Array> needle_array;
+    REQUIRE(needle_builder.Finish(&needle_array).ok());
+
+    auto schema = arrow::schema({
+        arrow::field(JSON_COL, arrow::utf8()),
+        arrow::field("needle", arrow::utf8()),
+    });
+    auto batch = arrow::RecordBatch::Make(schema, 5, {json_array, needle_array});
+
+    ArrowArray c_array;
+    ArrowSchema c_schema;
+    REQUIRE(arrow::ExportRecordBatch(*batch, &c_array, &c_schema).ok());
+
+    auto* ffi_array = reinterpret_cast<FFI_ArrowArray*>(&c_array);
+    auto* ffi_schema = reinterpret_cast<FFI_ArrowSchema*>(&c_schema);
+    FFI_ArrowArray* arrays[] = {ffi_array};
+
+    LanceDBExpr* expr = lancedb_expr_json_array_has(
+        lancedb_expr_column(JSON_COL), path, 1,
+        lancedb_expr_column("needle"),
+        true);
+    REQUIRE(expr != nullptr);
+
+    bool* results = nullptr;
+    size_t count = 0;
+    char* error_message = nullptr;
+    LanceDBError err = lancedb_json_matches(
+        arrays, ffi_schema, 1, expr, &results, &count, &error_message);
+    REQUIRE(err == LANCEDB_SUCCESS);
+    REQUIRE(error_message == nullptr);
+    REQUIRE(count == 5);
+    REQUIRE(results[0] == true);
+    REQUIRE(results[1] == true);
+    REQUIRE(results[2] == true);
+    REQUIRE(results[3] == true);
+    REQUIRE(results[4] == false);
+    lancedb_free_json_matches(results);
+
+    if (c_array.release) c_array.release(&c_array);
+    if (c_schema.release) c_schema.release(&c_schema);
+  }
+}
+
 TEST_CASE("JSON matches - json_array_has number array", "[json]") {
   const char* path[] = {"scores"};
   LanceDBExpr* expr = lancedb_expr_json_array_has(
